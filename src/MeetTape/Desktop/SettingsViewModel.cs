@@ -154,7 +154,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable, ReminderEditor.Signature];
 
     public void LoadTranscriptionPrompt() => ReloadPrompt(ref transcriptionDocument, TranscriptionPrompt);
-    public void SetLocalModelPath(string path) { LocalModelPath = path; Changed(); }
+    public void SetLocalModelPath(string path)
+    {
+        LocalModelPath = path;
+        ModelDownloadStatus = "Model selected. Save settings to use it.";
+        Changed();
+    }
+    internal void ReportModelPickerError() => SetModelDownloadStatus("Cannot select a local GGUF model. Retry or enter its path manually.");
     public void CancelModelDownload() => modelDownload?.Cancel();
 
     public async Task DownloadParakeetAsync()
@@ -184,28 +190,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 return;
             }
             using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            using var response = await client.GetAsync(
-                "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q5_K_M.gguf",
-                HttpCompletionOption.ResponseHeadersRead, cancel.Token);
-            response.EnsureSuccessStatusCode();
-            if (response.Content.Headers.ContentLength is { } length && length != expectedSize)
-                throw new InvalidDataException("Unexpected Parakeet model size. No model was installed.");
             await using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-            await using (var input = await response.Content.ReadAsStreamAsync(cancel.Token))
             {
-                byte[] buffer = new byte[81920];
-                long total = 0;
-                int read;
-                while ((read = await input.ReadAsync(buffer, cancel.Token)) > 0)
-                {
-                    total += read;
-                    if (total > expectedSize) throw new InvalidDataException("Model download exceeds expected size.");
-                    await output.WriteAsync(buffer.AsMemory(0, read), cancel.Token);
-                    ModelDownloadStatus = $"Downloading Parakeet Ultra: {total * 100 / expectedSize}%";
-                    Changed();
-                }
-                await output.FlushAsync(cancel.Token);
-                if (total != expectedSize) throw new InvalidDataException("Model download is incomplete.");
+                await DownloadModelContentAsync(client, output, expectedSize, TimeSpan.FromSeconds(60),
+                    percent => SetModelDownloadStatus($"Downloading Parakeet Ultra: {percent}%"), cancel.Token);
             }
             await using (var input = File.OpenRead(temporary))
                 if (Convert.ToHexString(await SHA256.HashDataAsync(input, cancel.Token)) != sha256)
@@ -215,13 +203,66 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             ModelDownloadStatus = "Parakeet Ultra downloaded and verified. Save settings to use it.";
         }
         catch (OperationCanceledException) { ModelDownloadStatus = "Model download canceled."; }
+        catch (TimeoutException) { ModelDownloadStatus = "Model download timed out. Retry or choose an existing model."; }
         catch (Exception ex) when (ex is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
         { ModelDownloadStatus = "Model download failed: " + ex.GetType().Name + ". Retry or choose an existing model."; }
         finally
         {
-            try { if (File.Exists(temporary)) File.Delete(temporary); } catch (IOException) { }
+            try { if (File.Exists(temporary)) File.Delete(temporary); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { AppDiagnostics.Error("settings", "Remove partial model download", ex); }
             modelDownload = null;
             Changed();
+        }
+    }
+
+    private void SetModelDownloadStatus(string status)
+    {
+        if (ModelDownloadStatus == status) return;
+        ModelDownloadStatus = status;
+        PropertyChanged?.Invoke(this, new(nameof(ModelDownloadStatus)));
+    }
+
+    internal static async Task DownloadModelContentAsync(HttpClient client, Stream output, long expectedSize,
+        TimeSpan idleTimeout, Action<int> progress, CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        try
+        {
+            deadline.CancelAfter(idleTimeout);
+            using var response = await client.GetAsync(
+                "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q5_K_M.gguf",
+                HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength is { } length && length != expectedSize)
+                throw new InvalidDataException("Unexpected Parakeet model size. No model was installed.");
+            await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            byte[] buffer = new byte[81920];
+            long total = 0;
+            int previousPercent = -1;
+            while (true)
+            {
+                deadline.CancelAfter(idleTimeout);
+                int read = await input.ReadAsync(buffer.AsMemory(), deadline.Token);
+                deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                if (read == 0) break;
+                total += read;
+                if (total > expectedSize) throw new InvalidDataException("Model download exceeds expected size.");
+                await output.WriteAsync(buffer.AsMemory(0, read), token);
+                int percent = (int)(total * 100 / expectedSize);
+                if (percent != previousPercent)
+                {
+                    previousPercent = percent;
+                    progress(percent);
+                }
+            }
+            await output.FlushAsync(token);
+            if (total != expectedSize) throw new InvalidDataException("Model download is incomplete.");
+        }
+        catch (OperationCanceledException ex) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException("Model download did not receive data before the deadline.", ex);
         }
     }
     public void LoadSummaryPrompt() => ReloadPrompt(ref summaryDocument, SummaryPrompt);

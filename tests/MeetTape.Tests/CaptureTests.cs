@@ -369,12 +369,14 @@ public sealed class CaptureTests
         Assert.True(recoveredThem.Disposed);
     }
 
-    [Fact]
-    public async Task CandidateThatStopsBeforeActivationCannotReplaceHealthyDefault()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CandidateThatStopsBeforeActivationCannotReplaceHealthyDefault(bool failDispose)
     {
         var me = new FakeSource();
         var old = new FakeSource();
-        var candidate = new FakeSource { DisconnectOnStart = true };
+        var candidate = new FakeSource { DisconnectOnStart = true, FailDispose = failDispose };
         Action<EndpointChange>? notify = null;
         int reopenings = 0;
         var initial = new AudioDevice("old", "Working", CaptureChannel.Them, true);

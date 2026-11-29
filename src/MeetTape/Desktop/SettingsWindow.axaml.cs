@@ -16,7 +16,6 @@ public sealed partial class SettingsWindow : Window
     internal Func<Task<bool>>? ConfirmModeSwitch { get; set; }
     internal Func<string> LogsDirectory { get; set; } = () => AppDiagnostics.DirectoryPath;
     internal Action<string>? OpenFolder { get; set; }
-    private IAppUpdates? aboutUpdates;
     private Func<Task>? requestUpdate;
     private MainViewModel? aboutViewModel;
     private MainViewModel AboutModel => (MainViewModel)this.FindControl<StackPanel>("AboutPanel")!.DataContext!;
@@ -102,16 +101,69 @@ public sealed partial class SettingsWindow : Window
         return dialog.ShowDialog<bool>(this);
     }
     private void LoadTranscriptionPromptClick(object? sender, RoutedEventArgs e) => ((SettingsViewModel)DataContext!).LoadTranscriptionPrompt();
-    private async void BrowseLocalModelClick(object? sender, RoutedEventArgs e)
+    internal Func<bool, Task<string?>>? ChoosePath { get; set; }
+
+    private async void BrowseFfmpegClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: false);
+    private async void BrowseMeetingsFolderClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: true);
+
+    private async Task BrowsePathAsync(bool folder)
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        var error = this.FindControl<TextBlock>("PathPickerError")!;
+        error.IsVisible = false;
+        try
         {
-            Title = "Choose an on-device ASR model",
-            AllowMultiple = false,
+            if (await (ChoosePath?.Invoke(folder) ?? PickLocalPathAsync(folder)) is { } path)
+                this.FindControl<TextBox>(folder ? "MeetingsFolder" : "FfmpegExecutable")!.SetCurrentValue(TextBox.TextProperty, path);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Error("settings", "Choose local path", ex);
+            error.Text = "Cannot select a local path. You can still enter it manually.";
+            error.IsVisible = true;
+        }
+    }
+
+    private async Task<string?> PickLocalPathAsync(bool folder)
+    {
+        using IStorageItem? item = folder
+            ? (await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Choose meetings folder", AllowMultiple = false
+            })).FirstOrDefault()
+            : (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Choose FFmpeg executable", AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Executables") { Patterns = ["*.exe"] }]
+            })).FirstOrDefault();
+        return item is null ? null : item.TryGetLocalPath() ?? throw new IOException("Selection is not a local path.");
+    }
+
+    internal Func<Task<string?>>? ChooseLocalModel { get; set; }
+    private async void BrowseLocalModelClick(object? sender, RoutedEventArgs e) => await BrowseLocalModelAsync();
+
+    internal async Task BrowseLocalModelAsync()
+    {
+        var model = (SettingsViewModel)DataContext!;
+        try
+        {
+            if (await (ChooseLocalModel?.Invoke() ?? PickLocalModelAsync()) is { } path)
+                model.SetLocalModelPath(path);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Error("settings", "Choose local ASR model", ex);
+            model.ReportModelPickerError();
+        }
+    }
+
+    private async Task<string?> PickLocalModelAsync()
+    {
+        using var file = (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose an on-device ASR model", AllowMultiple = false,
             FileTypeFilter = [new FilePickerFileType("GGUF models") { Patterns = ["*.gguf"] }]
-        });
-        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
-            ((SettingsViewModel)DataContext!).SetLocalModelPath(path);
+        })).FirstOrDefault();
+        return file is null ? null : file.TryGetLocalPath() ?? throw new IOException("Selection is not a local path.");
     }
     private async void DownloadLocalModelClick(object? sender, RoutedEventArgs e) =>
         await ((SettingsViewModel)DataContext!).DownloadParakeetAsync();
@@ -130,17 +182,13 @@ public sealed partial class SettingsWindow : Window
     {
         if (aboutViewModel is not null) aboutViewModel.PropertyChanged -= AboutStateChanged;
         aboutViewModel = model; aboutViewModel.PropertyChanged += AboutStateChanged;
-        aboutUpdates = updates; requestUpdate = update;
+        requestUpdate = update;
         model.CurrentVersion = updates.CurrentVersion;
         var about = this.FindControl<StackPanel>("AboutPanel")!;
         about.DataContext = model; about.IsEnabled = true;
         AboutStateChanged(null, new(null));
     }
     private void AboutStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => IsEnabled = aboutViewModel?.IsUpdating != true;
-    private async void CheckUpdatesClick(object? sender, RoutedEventArgs e)
-    {
-        if (aboutUpdates is not null) await AboutModel.CheckUpdatesAsync(aboutUpdates);
-    }
     private async void UpdateClick(object? sender, RoutedEventArgs e)
     {
         if (!AboutModel.CanApplyUpdate || requestUpdate is null) return;

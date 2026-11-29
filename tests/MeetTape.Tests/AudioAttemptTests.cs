@@ -95,14 +95,17 @@ public sealed class AudioAttemptTests : IDisposable
         var data = SessionStore.Read(directory);
         var trim = await new AudioTrimmer("ffmpeg").ApplyAsync(directory, 1, 4, 5, "manual", default);
         var audio = await new AudioChunker("ffmpeg").PrepareAsync(directory, data with { Trim = trim }, default);
+        var local = await new LocalAudioChunker("ffmpeg").PrepareAsync(directory, data with { Trim = trim }, default);
         SessionStore.Save(directory, data with
         {
             Trim = trim with { RelativeDirectory = "processed/../" + trim.RelativeDirectory },
-            Audio = audio with { RelativeDirectory = audio.RelativeDirectory + "/" }
+            Audio = audio with { RelativeDirectory = audio.RelativeDirectory + "/" },
+            LocalAudio = local
         });
         var retained = Directory.GetFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(path => path, File.ReadAllBytes);
         AudioTrimmer.DiscardAttempt(directory, trim.RelativeDirectory!);
         AudioTrimmer.DiscardAttempt(directory, audio.RelativeDirectory);
+        AudioTrimmer.DiscardAttempt(directory, local.RelativeDirectory);
         foreach (var file in retained) Assert.Equal(file.Value, File.ReadAllBytes(file.Key));
     }
 
