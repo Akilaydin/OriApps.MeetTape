@@ -1,5 +1,6 @@
 using OriApps.MeetTape.Api;
 using OriApps.MeetTape.Audio;
+using OriApps.MeetTape.Diagnostics;
 using OriApps.MeetTape.Sessions;
 using OriApps.MeetTape.Settings;
 using System.Diagnostics;
@@ -52,16 +53,14 @@ internal sealed class LocalTranscriptionClient
         double duration, double ownStart, CancellationToken token)
     {
         string model = ModelPath(settings, configurationDirectory);
-        string runner = settings.RunnerPath is "transcribe-cli.exe" or "transcribe-cli"
-            ? Path.Combine(AppContext.BaseDirectory, "transcribe-cli.exe")
-            : Path.GetFullPath(settings.RunnerPath, configurationDirectory);
-        if (!File.Exists(runner))
-            throw new InvalidDataException("Local transcription engine is missing. Reinstall MeetTape or select an executable in Settings.");
+        string runner = RunnerPath(settings, configurationDirectory);
 
-        string temporaryDirectory = Path.Combine(Path.GetTempPath(), "MeetTape-ASR-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temporaryDirectory);
+        string temporaryDirectory = CreateBatchDirectory(Path.GetTempPath(),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        bool keepTemporary = false;
         try
         {
+            model = await AsciiModelPathAsync(model, temporaryDirectory, token);
             string wav = Path.Combine(temporaryDirectory, "audio.wav");
             string list = Path.Combine(temporaryDirectory, "input.list");
             await AudioTrimmer.RunAsync(ffmpegPath,
@@ -84,10 +83,14 @@ internal sealed class LocalTranscriptionClient
             string audioHash = Convert.ToHexString(await SHA256.HashDataAsync(audio, token));
             return new(timedText, audioHash);
         }
+        catch (AudioPreparationShutdownException)
+        {
+            keepTemporary = true; // FFmpeg may still own the temporary WAV.
+            throw;
+        }
         finally
         {
-            if (Directory.Exists(temporaryDirectory))
-                Directory.Delete(temporaryDirectory, recursive: true);
+            if (!keepTemporary) RemoveTemporaryDirectory(temporaryDirectory);
         }
     }
 
@@ -124,18 +127,7 @@ internal sealed class LocalTranscriptionClient
                 }
                 aliases.Add(alias);
             }
-            if (model.Any(c => c > 127))
-            {
-                string modelAlias = Path.Combine(folder, "model.gguf");
-                if (!CreateHardLink(modelAlias, model, IntPtr.Zero))
-                {
-                    await using var source = new FileStream(model, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
-                    await using var target = new FileStream(modelAlias, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
-                    await source.CopyToAsync(target, token);
-                    await target.FlushAsync(token);
-                }
-                model = modelAlias;
-            }
+            model = await AsciiModelPathAsync(model, folder, token);
             string manifest = Path.Combine(folder, "batch.list");
             await File.WriteAllLinesAsync(manifest, aliases, new UTF8Encoding(false), token);
             var start = new ProcessStartInfo(runner)
@@ -189,8 +181,30 @@ internal sealed class LocalTranscriptionClient
         }
         finally
         {
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            RemoveTemporaryDirectory(folder);
         }
+    }
+
+    private static async Task<string> AsciiModelPathAsync(string model, string folder, CancellationToken token)
+    {
+        if (IsAscii(model)) return model;
+        token.ThrowIfCancellationRequested();
+        string alias = Path.Combine(folder, "model.gguf");
+        if (!CreateHardLink(alias, model, IntPtr.Zero))
+        {
+            await using var source = new FileStream(model, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
+            await using var target = new FileStream(alias, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
+            await source.CopyToAsync(target, token);
+            await target.FlushAsync(token);
+        }
+        return alias;
+    }
+
+    private static void RemoveTemporaryDirectory(string folder)
+    {
+        try { if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { AppDiagnostics.Error("local-asr", "Remove temporary audio/model aliases", ex); }
     }
 
     internal static string CreateBatchDirectory(string temporaryRoot, string commonDataRoot,
@@ -295,7 +309,7 @@ internal sealed class LocalTranscriptionClient
             && !(error.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(error.GetString())))
             throw new InvalidDataException("Local transcription was incomplete; model reported an error.");
 
-        string text = Flatten(words.GetString()!);
+        string text = TranscriptAssembler.FlattenAsrSpeech(words.GetString()!);
         if (source is not ("Me" or "Them") || !double.IsFinite(duration) || duration < 0
             || !double.IsFinite(ownStart) || ownStart < 0 || ownStart > duration + 1)
             throw new InvalidDataException("Local transcript has invalid source or chunk duration.");
@@ -318,7 +332,7 @@ internal sealed class LocalTranscriptionClient
                     break;
                 }
                 prior = ms;
-                string segmentText = Flatten(body.GetString()!);
+                string segmentText = TranscriptAssembler.FlattenAsrSpeech(body.GetString()!);
                 if (segmentText.Length == 0) continue;
                 if (output.Length > 0) output.Append('\n');
                 output.Append('[').Append(Timestamp(ms / 1000d)).Append("] ").Append(source).Append(": ").Append(segmentText);
@@ -331,7 +345,6 @@ internal sealed class LocalTranscriptionClient
         return $"[{Timestamp(ownStart)}] {source}: {text}";
     }
 
-    private static string Flatten(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     private static string Timestamp(double seconds)
     {
         long cents = (long)Math.Round(seconds * 100, MidpointRounding.AwayFromZero);
@@ -363,8 +376,10 @@ internal sealed class LocalTranscriptionClient
         { throw new InvalidDataException("Local transcription exceeded the 10-minute limit for one chunk."); }
         finally
         {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            await JoinProcessAsync(process);
+            try { await Task.WhenAll(output, errors).WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException)
+            { AppDiagnostics.Error("local-asr", "Join legacy process readers", ex); }
         }
     }
 
@@ -392,15 +407,22 @@ internal sealed class LocalTranscriptionClient
         { throw new InvalidDataException("Local batch exceeded its two-hour processing deadline."); }
         finally
         {
-            try
-            {
-                if (!process.HasExited) process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-            }
-            catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException
-                                       or System.ComponentModel.Win32Exception) { }
+            await JoinProcessAsync(process);
             try { await stderr.WaitAsync(TimeSpan.FromSeconds(5)); }
-            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException) { }
+            catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException or InvalidOperationException)
+            { AppDiagnostics.Error("local-asr", "Join batch process reader", ex); }
         }
+    }
+
+    private static async Task JoinProcessAsync(Process process)
+    {
+        try
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException
+                                   or System.ComponentModel.Win32Exception)
+        { AppDiagnostics.Error("local-asr", "Join native transcription process", ex); }
     }
 }

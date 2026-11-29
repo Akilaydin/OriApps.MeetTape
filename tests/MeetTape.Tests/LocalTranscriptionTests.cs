@@ -29,6 +29,17 @@ public sealed class LocalTranscriptionTests : IDisposable
         => Assert.Equal(expected, LocalTranscriptionClient.FormatJsonl(response, "Me", 32, 2));
 
     [Theory]
+    [InlineData("{\"text\":\"[NO_SPEECH] [10:00] [note]\"}")]
+    [InlineData("{\"text\":\"words\",\"segments\":[{\"t0_ms\":2000,\"text\":\"[NO_SPEECH] [10:00] [note]\"}]}")]
+    public void LiteralMarkersInSpeechAreNotInterpretedAsTimingOrSilence(string response)
+    {
+        string text = LocalTranscriptionClient.FormatJsonl(response, "Me", 32, 2);
+        Assert.Equal(@"[00:02] Me: \[NO_SPEECH\] \[10:00\] [note]", text);
+        var chunk = AudioChunker.PlanMono(0, 32L * AudioChunker.SampleRate, 32, "processed/test")[0];
+        TranscriptAssembler.ValidateChunk(text, chunk);
+    }
+
+    [Theory]
     [InlineData("{}")]
     [InlineData("not-json")]
     [InlineData("{\"text\":123}")]
@@ -67,8 +78,10 @@ public sealed class LocalTranscriptionTests : IDisposable
         Assert.Throws<InvalidDataException>(() => LocalTranscriptionClient.ModelPath(settings with { ModelPath = "missing.gguf" }, directory));
     }
 
-    [Fact]
-    public async Task OfflineChunkUsesFfmpegAndProducesExistingTimedTextWithoutCloudCalls()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OfflineChunkUsesAsciiAliasesAndPreservesCancellationEvenIfCleanupFails(bool cancelDuringRun)
     {
         string ffmpeg = ConfigurationLoader.ResolveFfmpegPath("ffmpeg", AppContext.BaseDirectory);
         string mp3 = Path.Combine(directory, "audio.mp3");
@@ -84,29 +97,56 @@ public sealed class LocalTranscriptionTests : IDisposable
             await process.WaitForExitAsync();
             Assert.Equal(0, process.ExitCode);
         }
-        File.WriteAllBytes(Path.Combine(directory, "model.gguf"), new byte[2048]);
+        string model = Path.Combine(directory, "модель.gguf");
+        File.WriteAllBytes(model, new byte[2048]);
         string runner = Path.Combine(directory, "fake.exe");
         File.WriteAllText(runner, "fake executable for injected process runner");
         int calls = 0;
+        string? temporary = null;
+        FileStream? locked = null;
+        using var cancellation = new CancellationTokenSource();
         var client = new LocalTranscriptionClient((start, token) =>
         {
             calls++;
             Assert.True(File.Exists(start.ArgumentList[^2]));
             string wav = File.ReadAllText(start.ArgumentList[^2]).Trim();
+            temporary = Path.GetDirectoryName(wav)!;
+            string modelAlias = start.ArgumentList[start.ArgumentList.IndexOf("-m") + 1];
+            Assert.All(wav + modelAlias + start.ArgumentList[^2], c => Assert.True(c <= 127));
+            Assert.Equal(File.ReadAllBytes(model), File.ReadAllBytes(modelAlias));
             Assert.True(File.Exists(wav));
             Assert.Equal("RIFF", Encoding.ASCII.GetString(File.ReadAllBytes(wav), 0, 4));
             Assert.Contains("--batch-jsonl", start.ArgumentList);
             Assert.Contains("--backend", start.ArgumentList);
+            if (cancelDuringRun)
+            {
+                locked = new FileStream(wav, FileMode.Open, FileAccess.Read, FileShare.Read);
+                cancellation.Cancel();
+                return Task.FromCanceled<string>(token);
+            }
             return Task.FromResult("{\"type\":\"batch_header\"}\n{\"text\":\"Слова из локальной модели.\"}");
         });
-        var reply = await client.TranscribeAsync(
-            new LocalTranscriptionSettings { ModelPath = "model.gguf", RunnerPath = runner },
-            directory, ffmpeg, mp3, "Me", 2, 0, default);
-        Assert.Equal(1, calls);
-        Assert.Equal("[00:00] Me: Слова из локальной модели.", reply.Text);
-        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(mp3))), reply.AudioSha256);
-        Assert.DoesNotContain(Directory.GetDirectories(Path.GetTempPath(), "MeetTape-ASR-*"),
-            d => Directory.GetFiles(d, "audio.wav").Any(f => File.GetLastWriteTimeUtc(f) > DateTime.UtcNow.AddMinutes(-1)));
+        var settings = new LocalTranscriptionSettings { ModelPath = model, RunnerPath = runner };
+        try
+        {
+            if (cancelDuringRun)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                    client.TranscribeAsync(settings, directory, ffmpeg, mp3, "Me", 2, 0, cancellation.Token));
+            else
+            {
+                var reply = await client.TranscribeAsync(settings, directory, ffmpeg, mp3, "Me", 2, 0, cancellation.Token);
+                Assert.Equal("[00:00] Me: Слова из локальной модели.", reply.Text);
+                Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(mp3))), reply.AudioSha256);
+                Assert.False(Directory.Exists(temporary));
+            }
+            Assert.Equal(1, calls);
+            Assert.Equal(new byte[2048], File.ReadAllBytes(model));
+        }
+        finally
+        {
+            locked?.Dispose();
+            if (Directory.Exists(temporary)) Directory.Delete(temporary!, recursive: true);
+        }
     }
 
     [Fact]

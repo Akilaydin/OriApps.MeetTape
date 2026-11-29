@@ -19,6 +19,13 @@ public sealed class TranscriptAssembler
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex TimeMarkers = new(@"\[\d+(?::\d+){1,2}(?:\.\d+)?\]",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex LiteralAsrMarkers = new(@"\[(?:NO_SPEECH|\d+(?::\d+){1,2}(?:\.\d+)?)\]",
+        RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    // Native ASR supplies speech and timing separately; only the formatter may create structural markers.
+    // Markdown escapes preserve the displayed brackets without confusing the timed-text parser.
+    internal static string FlattenAsrSpeech(string text) => LiteralAsrMarkers.Replace(
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)),
+        match => @"\[" + match.Value[1..^1] + @"\]");
     private static readonly Regex SilenceWrapper = new(@"^\s*(?:\[(?<time>\d+(?::\d+){1,2}(?:\.\d+)?)\]\s*)?(?:(?:Me|Them):\s*)?\[NO_SPEECH\]\s*$",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex Words = new(@"[\p{L}\p{N}]+", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));

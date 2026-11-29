@@ -497,7 +497,7 @@ public sealed class CaptureCoordinator(
     private static void DisposeCandidate(CaptureSource? source, CaptureChannel channel)
     {
         try { source?.Dispose(); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or COMException)
         {
             AppDiagnostics.Error("capture", channel + " replacement cleanup", error);
         }
