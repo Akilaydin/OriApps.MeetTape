@@ -19,6 +19,88 @@ public sealed class SettingsTests : IDisposable
     private SettingsViewModel Model(Func<LoadedConfiguration, Task>? apply = null) => new(ConfigPath, [], (_, _, _) => { }, apply);
 
     [AvaloniaFact]
+    public async Task ModelPickerFailureAndCancellationKeepTheExistingPath()
+    {
+        var model = Model();
+        model.LocalModelPath = "existing.gguf";
+        var window = new SettingsWindow { DataContext = model };
+        window.ChooseLocalModel = () => throw new IOException("private diagnostic");
+        await window.BrowseLocalModelAsync();
+        Assert.Equal("existing.gguf", model.LocalModelPath);
+        Assert.Contains("Cannot select", model.ModelDownloadStatus);
+        Assert.DoesNotContain("private diagnostic", model.ModelDownloadStatus);
+        window.ChooseLocalModel = () => Task.FromResult<string?>(null);
+        await window.BrowseLocalModelAsync();
+        Assert.Equal("existing.gguf", model.LocalModelPath);
+        window.ChooseLocalModel = () => Task.FromResult<string?>("new.gguf");
+        await window.BrowseLocalModelAsync();
+        Assert.Equal("new.gguf", model.LocalModelPath);
+        Assert.Contains("Model selected", model.ModelDownloadStatus);
+    }
+
+    [Fact]
+    public async Task ModelDownloadReportsOnlyChangedWholePercentages()
+    {
+        byte[] bytes = Enumerable.Range(0, 1000).Select(i => (byte)i).ToArray();
+        using var handler = new ModelDownloadHandler(_ => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            { Content = new StreamContent(new ModelDownloadStream(bytes)) }));
+        using var http = new HttpClient(handler);
+        using var output = new MemoryStream();
+        var progress = new List<int>();
+        await SettingsViewModel.DownloadModelContentAsync(http, output, bytes.Length,
+            TimeSpan.FromSeconds(5), progress.Add, TestContext.Current.CancellationToken);
+        Assert.Equal(bytes, output.ToArray());
+        Assert.Equal(Enumerable.Range(0, 101), progress);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ModelDownloadTimesOutWaitingForHeadersOrBody(bool stallBody)
+    {
+        using var handler = new ModelDownloadHandler(async token =>
+        {
+            if (!stallBody) await Task.Delay(Timeout.Infinite, token);
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                { Content = new StreamContent(new ModelDownloadStream(new byte[1], stall: true)) };
+        });
+        using var http = new HttpClient(handler);
+        using var output = new MemoryStream();
+        await Assert.ThrowsAsync<TimeoutException>(() => SettingsViewModel.DownloadModelContentAsync(
+            http, output, 1, TimeSpan.FromMilliseconds(100), _ => { }, TestContext.Current.CancellationToken));
+        Assert.Equal(0, output.Length);
+    }
+
+    [Fact]
+    public async Task UserCanceledModelDownloadDoesNotBecomeATimeout()
+    {
+        using var handler = new ModelDownloadHandler(async token =>
+        {
+            await Task.Delay(Timeout.Infinite, token);
+            throw new InvalidOperationException();
+        });
+        using var http = new HttpClient(handler);
+        using var output = new MemoryStream();
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SettingsViewModel.DownloadModelContentAsync(
+            http, output, 1, TimeSpan.FromSeconds(10), _ => { }, stop.Token));
+    }
+
+    private sealed class ModelDownloadHandler(Func<CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => respond(token);
+    }
+
+    private sealed class ModelDownloadStream(byte[] bytes, bool stall = false) : MemoryStream(bytes)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+        {
+            if (stall) await Task.Delay(Timeout.Infinite, token);
+            return await base.ReadAsync(buffer[..Math.Min(buffer.Length, 1)], token);
+        }
+    }
+
+    [AvaloniaFact]
     public async Task GeneralPickersStageBothPathsWithoutChangingCanceledSelectionsOrExistingSettings()
     {
         var config = JsonNode.Parse(File.ReadAllText(ConfigPath))!;

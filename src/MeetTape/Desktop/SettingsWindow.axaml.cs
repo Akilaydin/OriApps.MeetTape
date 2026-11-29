@@ -138,16 +138,32 @@ public sealed partial class SettingsWindow : Window
         return item is null ? null : item.TryGetLocalPath() ?? throw new IOException("Selection is not a local path.");
     }
 
-    private async void BrowseLocalModelClick(object? sender, RoutedEventArgs e)
+    internal Func<Task<string?>>? ChooseLocalModel { get; set; }
+    private async void BrowseLocalModelClick(object? sender, RoutedEventArgs e) => await BrowseLocalModelAsync();
+
+    internal async Task BrowseLocalModelAsync()
     {
-        var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        var model = (SettingsViewModel)DataContext!;
+        try
         {
-            Title = "Choose an on-device ASR model",
-            AllowMultiple = false,
+            if (await (ChooseLocalModel?.Invoke() ?? PickLocalModelAsync()) is { } path)
+                model.SetLocalModelPath(path);
+        }
+        catch (Exception ex)
+        {
+            AppDiagnostics.Error("settings", "Choose local ASR model", ex);
+            model.ReportModelPickerError();
+        }
+    }
+
+    private async Task<string?> PickLocalModelAsync()
+    {
+        using var file = (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Choose an on-device ASR model", AllowMultiple = false,
             FileTypeFilter = [new FilePickerFileType("GGUF models") { Patterns = ["*.gguf"] }]
-        });
-        if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
-            ((SettingsViewModel)DataContext!).SetLocalModelPath(path);
+        })).FirstOrDefault();
+        return file is null ? null : file.TryGetLocalPath() ?? throw new IOException("Selection is not a local path.");
     }
     private async void DownloadLocalModelClick(object? sender, RoutedEventArgs e) =>
         await ((SettingsViewModel)DataContext!).DownloadParakeetAsync();
