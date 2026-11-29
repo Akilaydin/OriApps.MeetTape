@@ -32,6 +32,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private DesktopSnapshot snapshot = new(new(false, TimeSpan.Zero, 0, 0, null), [], null, null, false, null);
     private bool refreshing;
     private bool busy;
+    private bool importing;
     private bool updating;
     private bool checkingUpdates;
     private Task<Velopack.UpdateInfo?>? pendingFeedCheck;
@@ -448,7 +449,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
                     ? row with { Duration = updated.Capture.Duration.ToString(updated.Capture.Duration.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss") } : row;
             }).ToArray();
             UpdateSessionList();
-            if (snapshot.AwaitingTitleDirectory is { } awaiting && NamingDirectory is null)
+            if (!shutdownStarted && snapshot.AwaitingTitleDirectory is { } awaiting && NamingDirectory is null)
             {
                 var data = snapshot.Sessions.FirstOrDefault(s => s.Directory == awaiting)?.Data;
                 BeginNaming(awaiting, data is { ImportedMedia: true } ? data.Title : null);
@@ -617,12 +618,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
         });
     }
 
-    public Task ImportMediaAsync(string path) => CanImportMedia ? ExecuteAsync(() => controller!.ImportMediaAsync(path)) : Task.CompletedTask;
+    public Task ImportMediaAsync(string path) => CanImportMedia ? ExecuteAsync(() => controller!.ImportMediaAsync(path), isImport: true) : Task.CompletedTask;
 
-    public async Task ExecuteAsync(Func<Task> action)
+    public Task ExecuteAsync(Func<Task> action) => ExecuteAsync(action, isImport: false);
+
+    private async Task ExecuteAsync(Func<Task> action, bool isImport)
     {
         if (busy || updating || shutdownStarted || controller is null) return;
-        busy = true; ErrorText = ""; Changed();
+        busy = true; importing = isImport; ErrorText = ""; Changed();
         string? operationError = null;
         try { await action(); }
         catch (Exception error)
@@ -633,8 +636,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         finally
         {
-            busy = false; await RefreshAsync();
-            if (operationError is not null) ErrorText = operationError;
+            importing = false;
+            if (!shutdownStarted)
+            {
+                busy = false; await RefreshAsync();
+                if (operationError is not null) ErrorText = operationError;
+            }
             Changed();
         }
     }
@@ -642,12 +649,13 @@ public sealed class MainViewModel : INotifyPropertyChanged
     internal async Task CheckUpdatesAsync(IAppUpdates updates, CancellationToken stop = default)
     {
         if (!CanCheckUpdates || stop.IsCancellationRequested) return;
-        checkingUpdates = true; updateAvailable = false; UpdateStatus = "Checking for updates..."; Changed();
+        checkingUpdates = true; UpdateStatus = "Checking for updates..."; Changed();
         try
         {
             CurrentVersion = updates.CurrentVersion;
             if (!updates.IsInstalled)
             {
+                updateAvailable = false;
                 AvailableVersion = "Unavailable";
                 UpdateStatus = "Updates require an installed MeetTape build. Download Setup from GitHub Releases.";
                 return;
@@ -661,7 +669,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         catch (Exception error)
         {
             AppDiagnostics.Error("updater", "Check only", error);
-            AvailableVersion = "Unknown";
+            if (!updateAvailable) AvailableVersion = "Unknown";
             UpdateStatus = AppDiagnostics.UserMessage(error, "Cannot check for updates. MeetTape will try again automatically.");
         }
         finally { checkingUpdates = false; Changed(); }
@@ -686,7 +694,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             SetInfo("Checking for updates…");
             AppDiagnostics.Info("updater", "Checking for updates");
             var update = await CheckFeedAsync(updates);
-            if (update is null) { SetInfo("No update available."); return false; }
+            if (update is null)
+            {
+                updateAvailable = false; AvailableVersion = "None"; UpdateStatus = "No update available.";
+                SetInfo("No update available."); return false;
+            }
             if (!await confirm(updates.CurrentVersion, update.TargetFullRelease.Version.ToString()))
             { SetInfo("Update declined. Current version retained."); return false; }
             SetInfo("Downloading update…");
@@ -718,7 +730,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private async Task<bool> ShutdownCoreAsync()
     {
-        if (busy) { SetError("Wait for the current operation before exiting."); return false; }
+        if (busy && (!importing || shutdownStarted)) { SetError("Wait for the current operation before exiting."); return false; }
         shutdownStarted = true;
         busy = true; InfoText = "Closing: finalizing audio and saving processing checkpoints…"; Changed();
         try { if (controller is not null) await controller.ShutdownAsync(); return true; }

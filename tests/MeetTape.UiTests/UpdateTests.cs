@@ -69,6 +69,26 @@ public sealed class UpdateTests
         model.Detach();
     }
 
+    [AvaloniaFact]
+    public async Task FailedCheckRetainsPreviouslyFoundUpdateUntilSuccessfulNegativeCheck()
+    {
+        var model = new MainViewModel(new Controller());
+        var updates = new Updates();
+        await model.CheckUpdatesAsync(updates);
+        Assert.True(model.CanApplyUpdate);
+        updates.Failure = "check";
+        await model.CheckUpdatesAsync(updates);
+        Assert.True(model.CanApplyUpdate);
+        Assert.Equal("1.0.1", model.AvailableVersion);
+        Assert.DoesNotContain("private-secret", model.UpdateStatus);
+        updates.Failure = null;
+        updates.Available = false;
+        await model.CheckUpdatesAsync(updates);
+        Assert.False(model.CanApplyUpdate);
+        Assert.Equal("None", model.AvailableVersion);
+        model.Detach();
+    }
+
     private sealed class ManualUpdateClock : TimeProvider
     {
         private TimerCallback? callback;

@@ -61,6 +61,35 @@ public sealed class WindowTests
         Close(window, model);
     }
 
+    [AvaloniaFact]
+    public async Task ExitDuringImportStartsShutdownAndKeepsOtherActionsBlockedUntilJoined()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture)
+        {
+            ImportCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            ShutdownCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var model = new MainViewModel(fake);
+        await model.RefreshAsync();
+        Task import = model.ImportMediaAsync("selected.mp4");
+        Assert.True(model.IsBusy);
+        Task<bool> exit = model.ShutdownAsync();
+        Assert.Equal(1, fake.Shutdowns);
+        Assert.False(exit.IsCompleted);
+        Assert.False(model.CanRecord);
+        fake.ImportCompletion.SetResult();
+        await import;
+        Assert.True(model.IsBusy);
+        Assert.False(model.IsNaming);
+        Assert.False(await model.ShutdownAsync());
+        Assert.Equal(1, fake.Shutdowns);
+        fake.ShutdownCompletion.SetResult();
+        Assert.True(await exit);
+        Assert.False(model.CanRecord);
+        model.Detach();
+    }
+
     [AvaloniaTheory]
     [InlineData(RecordingState.Failed)]
     [InlineData(RecordingState.Interrupted)]
@@ -1861,6 +1890,7 @@ public sealed class WindowTests
         public int TrimChoices;
         public double? StartSeconds, EndSeconds;
         public TaskCompletionSource? ShutdownCompletion;
+        public TaskCompletionSource? ImportCompletion;
         public TaskCompletionSource? PrepareCompletion;
         public TaskCompletionSource? StartCompletion;
         public TaskCompletionSource? StopCompletion;
@@ -1887,13 +1917,13 @@ public sealed class WindowTests
         }
         public Task<DesktopSnapshot> ReadAsync() => Task.FromResult(Snapshot);
         public string? ImportedPath;
-        public Task ImportMediaAsync(string path)
+        public async Task ImportMediaAsync(string path)
         {
             ImportedPath = path;
+            if (ImportCompletion is not null) await ImportCompletion.Task;
             var session = Snapshot.Sessions[0];
             Snapshot = Snapshot with { AwaitingTitleDirectory = session.Directory,
                 Sessions = [session with { Data = session.Data! with { ImportedMedia = true } }] };
-            return Task.CompletedTask;
         }
         public async Task StartAsync()
         {
