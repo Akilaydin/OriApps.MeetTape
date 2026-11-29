@@ -21,6 +21,17 @@ public sealed class OpenAiTranscriptionTests : IDisposable
         PromptFile = "prompt.md", ApiKeyEnvironmentVariable = "OPENAI_TEST_KEY"
     };
 
+    [Theory]
+    [InlineData(false, false, "{\"text\":\"[NO_SPEECH] [10:00] [note]\"}")]
+    [InlineData(true, false, "{\"duration\":32,\"segments\":[{\"start\":2,\"end\":3,\"speaker\":\"A\",\"text\":\"[NO_SPEECH] [10:00] [note]\"}]}")]
+    [InlineData(false, true, "{\"duration\":32,\"segments\":[{\"start\":2,\"end\":3,\"text\":\"[NO_SPEECH] [10:00] [note]\"}]}")]
+    public void NativeAsrEscapesOnlyStructuralMarkersInSpeech(bool diarize, bool whisper, string response)
+    {
+        string text = OpenAiTranscriptionFormatter.Parse(Encoding.UTF8.GetBytes(response), "Me", diarize, 32, 2, whisper);
+        Assert.Equal(@"[00:02] Me: \[NO_SPEECH\] \[10:00\] [note]", text);
+        TranscriptAssembler.ValidateChunk(text, AudioChunker.PlanMono(0, 32L * AudioChunker.SampleRate, 32, "processed/test")[0]);
+    }
+
     [Fact]
     public async Task DiarizeUsesMultipartAndExactSegmentTimestampsButTrustsRecordedTrack()
     {
