@@ -1299,6 +1299,20 @@ public sealed class JobTests : IDisposable
     }
 
     [Fact]
+    public void FailedCancellationDoesNotLeaveAnInFlightDeletionGuard()
+    {
+        string directory = Session(120);
+        using var jobs = new ProcessingJobs(config, () => false);
+        jobs.Cancel(directory);
+        using (SessionStore.AcquireLease(directory))
+            Assert.ThrowsAny<IOException>(() => jobs.Cancel(directory));
+        bool removed = false;
+        jobs.RemoveInactiveSession(directory, () => removed = true);
+        Assert.True(removed);
+        Assert.Equal(JobState.Canceled, SessionStore.Read(directory).JobState);
+    }
+
+    [Fact]
     public async Task CancelRacingSessionStartupDoesNotFaultProcessing()
     {
         bool holdRequests = true;

@@ -1,3 +1,4 @@
+using OriApps.MeetTape.Processing;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -19,7 +20,7 @@ internal static class OpenAiTranscriptionFormatter
             {
                 if (!root.TryGetProperty("text", out var result) || result.ValueKind != JsonValueKind.String)
                     return Invalid();
-                string text = Flatten(result.GetString()!);
+                string text = TranscriptAssembler.FlattenAsrSpeech(result.GetString()!);
                 // A valid empty text field means the ASR model detected no speech.
                 if (text.Length == 0) return ChatApiClient.NoSpeechMarker;
                 if (!double.IsFinite(ownStartSeconds) || ownStartSeconds < 0
@@ -51,7 +52,7 @@ internal static class OpenAiTranscriptionFormatter
                 if (diarize && (!segment.TryGetProperty("speaker", out var speaker)
                     || speaker.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(speaker.GetString())))
                     return Invalid();
-                string text = Flatten(words.GetString()!);
+                string text = TranscriptAssembler.FlattenAsrSpeech(words.GetString()!);
                 if (text.Length == 0) return Invalid();
                 if (output.Length > 0) output.Append('\n');
                 // Me/Them come from the recorded mono source; Whisper has no speaker field.
@@ -69,8 +70,6 @@ internal static class OpenAiTranscriptionFormatter
         return value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out time)
             && double.IsFinite(time) && time >= 0;
     }
-
-    private static string Flatten(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     private static string Timestamp(double seconds)
     {

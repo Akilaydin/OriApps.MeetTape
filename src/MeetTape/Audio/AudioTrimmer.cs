@@ -100,7 +100,7 @@ public sealed class AudioTrimmer(string ffmpegPath)
         {
             string path = Path.TrimEndingDirectorySeparator(AudioChunker.ResolveProcessed(directory, relative));
             var data = SessionStore.Read(directory);
-            if (new[] { data.Trim.RelativeDirectory, data.Audio?.RelativeDirectory }.Any(selected => selected is not null
+            if (new[] { data.Trim.RelativeDirectory, data.Audio?.RelativeDirectory, data.LocalAudio?.RelativeDirectory }.Any(selected => selected is not null
                 && string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(directory, selected))), path, StringComparison.OrdinalIgnoreCase))) return;
             if (!Directory.Exists(path)) return;
             if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)

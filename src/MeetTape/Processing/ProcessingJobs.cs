@@ -146,7 +146,6 @@ public sealed class ProcessingJobs : IDisposable
         lock (sessionGate) blocked.Remove(directory);
         completedSessions.Remove(directory);
         observedRetries.Remove(directory);
-        lock (sessionGate) cancelingSessions.Remove(directory);
         Report("Job resumed with current API settings; compatible checkpoints retained.", NoticeKind.Information, data.Id);
     }
 
@@ -155,26 +154,40 @@ public sealed class ProcessingJobs : IDisposable
         Task completion = Task.CompletedTask;
         lock (sessionGate)
         {
-            cancelingSessions.Add(directory);
-            if (activeSessions.TryGetValue(directory, out var active))
-            {
-                completion = active.Completion.Task;
-                active.Cancellation.Cancel();
-            }
+            if (!cancelingSessions.Add(directory))
+                throw new InvalidOperationException("Another cancellation or deletion is in progress.");
         }
-        try { completion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult(); }
-        catch (TimeoutException)
-        { throw new AudioPreparationShutdownException("Processing did not stop; cancellation could not be saved. Check the process before retrying."); }
-        using var lease = SessionStore.AcquireLease(directory);
-        var data = SessionStore.Read(directory);
-        if (data.RecordingState != RecordingState.Recorded)
-            throw new InvalidOperationException("Only a finalized recording can have its processing canceled.");
-        if (CanCancel(data))
+        try
         {
-            SessionStore.Save(directory, data with { JobState = JobState.Canceled, Retry = null, Error = null });
-            Report("Processing canceled; audio, documents and successful checkpoints retained. Resume explicitly to continue.", NoticeKind.Information, data.Id);
+            lock (sessionGate)
+            {
+                if (activeSessions.TryGetValue(directory, out var active))
+                {
+                    completion = active.Completion.Task;
+                    active.Cancellation.Cancel();
+                }
+            }
+            try { completion.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult(); }
+            catch (TimeoutException)
+            { throw new AudioPreparationShutdownException("Processing did not stop; cancellation could not be saved. Check the process before retrying."); }
+            using var lease = SessionStore.AcquireLease(directory);
+            var data = SessionStore.Read(directory);
+            if (data.RecordingState != RecordingState.Recorded)
+                throw new InvalidOperationException("Only a finalized recording can have its processing canceled.");
+            if (CanCancel(data))
+            {
+                SessionStore.Save(directory, data with { JobState = JobState.Canceled, Retry = null, Error = null });
+                Report("Processing canceled; audio, documents and successful checkpoints retained. Resume explicitly to continue.", NoticeKind.Information, data.Id);
+            }
+            lock (sessionGate) blocked.Remove(directory);
         }
-        lock (sessionGate) cancelingSessions.Remove(directory);
+        catch
+        {
+            // An unpersisted cancellation must not silently restart API work.
+            lock (sessionGate) blocked.Add(directory);
+            throw;
+        }
+        finally { lock (sessionGate) cancelingSessions.Remove(directory); }
     }
 
     public void RequestSummary(string directory)
@@ -217,7 +230,7 @@ public sealed class ProcessingJobs : IDisposable
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (sessionGate)
         {
-            if (cancelingSessions.Contains(directory) || activeSessions.ContainsKey(directory)) return;
+            if (blocked.Contains(directory) || cancelingSessions.Contains(directory) || activeSessions.ContainsKey(directory)) return;
             activeSessions.Add(directory, (sessionCancellation, completion));
         }
         try { await ProcessSessionCoreAsync(directory, sessionCancellation.Token, expectedId); }
