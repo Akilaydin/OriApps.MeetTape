@@ -85,6 +85,50 @@ public sealed class MicrophoneOfferTests
     }
 
     [AvaloniaFact]
+    public async Task StopOnlyActionCannotStartOrStopANewerRecording()
+    {
+        var controller = new Controller();
+        var model = new MainViewModel(controller);
+        await model.RefreshAsync();
+        await model.StopOnlyAsync("old");
+        Assert.Equal(0, controller.StartCount);
+        Assert.Equal(0, controller.StopCount);
+        controller.Snapshot = controller.Snapshot with
+        {
+            Capture = new(true, TimeSpan.FromSeconds(5), 0, 0, null) { RecordingDirectory = "old" }
+        };
+        await model.RefreshAsync();
+        controller.Snapshot = controller.Snapshot with
+        {
+            Capture = controller.Snapshot.Capture with { RecordingDirectory = "new" }
+        };
+        await model.StopOnlyAsync("old");
+        Assert.Equal(0, controller.StopCount);
+        await model.StopOnlyAsync("new");
+        Assert.Equal(1, controller.StopCount);
+        await model.StopOnlyAsync("new");
+        Assert.Equal(1, controller.StopCount);
+        Assert.Equal(0, controller.StartCount);
+        model.Detach();
+    }
+
+    [AvaloniaFact]
+    public void RecordingEndActionsRequireTheirOwnSourceAndValidToken()
+    {
+        Guid token = Guid.NewGuid();
+        string Args(string source, string action, string id) =>
+            new ToastArguments().Add("source", source).Add("action", action).Add("token", id).ToString();
+        Assert.True(WindowsRecordingEndNotifications.TryParse(Args("recording-end", "stop", token.ToString("N")), out var parsed, out bool stop));
+        Assert.Equal(token, parsed);
+        Assert.True(stop);
+        Assert.True(WindowsRecordingEndNotifications.TryParse(Args("recording-end", "keep", token.ToString("N")), out _, out stop));
+        Assert.False(stop);
+        Assert.False(WindowsRecordingEndNotifications.TryParse(Args("microphone-activity", "stop", token.ToString("N")), out _, out _));
+        Assert.False(WindowsRecordingEndNotifications.TryParse(Args("recording-end", "start", token.ToString("N")), out _, out _));
+        Assert.False(WindowsRecordingEndNotifications.TryParse(Args("recording-end", "stop", "invalid"), out _, out _));
+    }
+
+    [AvaloniaFact]
     public void ToastIgnoresUntrustedActionsAndStopsDeliveringAfterDispose()
     {
         var transport = new FakeToastTransport();

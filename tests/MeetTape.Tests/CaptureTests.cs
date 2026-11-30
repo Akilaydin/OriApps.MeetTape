@@ -669,6 +669,56 @@ public sealed class CaptureTests
         await Assert.ThrowsAsync<InvalidOperationException>(controller.StartAsync);
     }
     [Fact]
+    public async Task LevelPreviewDoesNotRecordAndIsReleasedBeforeRealCaptureOrExit()
+    {
+        string example = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../config.example.json"));
+        var config = ConfigurationLoader.Load(example);
+        var root = "dist/level-preview-" + Guid.NewGuid().ToString("N");
+        var me = new FakeSource(); var them = new FakeSource();
+        using var capture = new CaptureCoordinator(() => new(me, them));
+        var previews = new List<(FakeSource Me, FakeSource Them)>();
+        var controller = new DesktopController(config with { Settings = config.Settings with { MeetingsRoot = root } }, capture,
+            openSources: _ =>
+            {
+                var pair = (Me: new FakeSource(), Them: new FakeSource());
+                previews.Add(pair);
+                return new(pair.Me, pair.Them);
+            });
+        try
+        {
+            Guid first = Guid.NewGuid();
+            await controller.BeginLevelPreviewAsync(first, new());
+            Assert.False((await controller.ReadAsync()).Capture.IsActive);
+            Assert.Empty((await controller.ReadAsync()).Sessions);
+            Assert.True((await controller.ReadLevelPreviewAsync())!.IsActive);
+            Assert.True(previews[0].Me.Running && previews[0].Them.Running);
+            previews[0].Me.EmitPacket(16384);
+            // Packet acceptance is deterministic; displayed peak decay is tested
+            // separately with a controlled clock.
+            var sampled = (await controller.ReadLevelPreviewAsync())!;
+            Assert.Equal(previews[0].Me.Buffer.Length, sampled.MeBytes);
+            Assert.Null(sampled.Error);
+            Guid second = Guid.NewGuid();
+            await controller.BeginLevelPreviewAsync(second, new());
+            Assert.True(previews[0].Me.Disposed && previews[0].Them.Disposed);
+            await controller.EndLevelPreviewAsync(first);
+            Assert.True(previews[1].Me.Running);
+            await controller.StartAsync();
+            Assert.True(previews[1].Me.Disposed && previews[1].Them.Disposed);
+            Assert.True(me.Running && them.Running);
+            await controller.BeginLevelPreviewAsync(Guid.NewGuid(), new());
+            Assert.Equal(2, previews.Count);
+            await controller.EndLevelPreviewAsync(second);
+            Assert.True(capture.Status.IsActive);
+            await controller.StopAsync();
+            await controller.BeginLevelPreviewAsync(Guid.NewGuid(), new());
+            Assert.True(previews[2].Me.Running);
+        }
+        finally { await controller.ShutdownAsync(); }
+        Assert.True(previews[2].Me.Disposed && previews[2].Them.Disposed);
+    }
+
+    [Fact]
     public void RepeatedTimingProblemsKeepAggregatedCountersWithoutWarnings()
     {
         var me = new FakeSource();
@@ -785,6 +835,12 @@ public sealed class CaptureTests
             RecordingStopped?.Invoke(this, new StoppedEventArgs());
         }
         public void Emit() => DataAvailable?.Invoke(this, new WaveInEventArgs(Buffer, Buffer.Length));
+        public void EmitPacket(short amplitude)
+        {
+            for (int i = 0; i < Buffer.Length; i += 2)
+                System.Buffers.Binary.BinaryPrimitives.WriteInt16LittleEndian(Buffer.AsSpan(i, 2), amplitude);
+            DataAvailable?.Invoke(this, new WasapiPacketEventArgs(Buffer, Buffer.Length, 0, 0, 0));
+        }
         public void Fail(Exception error)
         {
             inCallback = true;

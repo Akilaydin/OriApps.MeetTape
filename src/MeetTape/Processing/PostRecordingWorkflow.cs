@@ -7,9 +7,9 @@ using System.Globalization;
 
 namespace OriApps.MeetTape.Processing;
 
-public sealed class PostRecordingWorkflow(string ffmpegPath) : IDisposable
+public sealed class PostRecordingWorkflow(string ffmpegPath, int silenceThresholdDb = -45) : IDisposable
 {
-    private AudioTrimmer trimmer = new(ffmpegPath);
+    private AudioTrimmer trimmer = new(ffmpegPath, silenceThresholdDb);
     private readonly object gate = new();
     private CancellationTokenSource? cancellation;
     private Task operation = Task.CompletedTask;
@@ -20,7 +20,7 @@ public sealed class PostRecordingWorkflow(string ffmpegPath) : IDisposable
     public string? SelectedDirectory => directory;
     public TrimSuggestion? Suggestion { get { lock (gate) return suggestion; } }
     public event Action<OperationNotice>? Notice;
-    internal void ApplyFfmpeg(string path) => trimmer = new(path);
+    internal void ApplyFfmpeg(string path, int silenceThresholdDb = -45) => trimmer = new(path, silenceThresholdDb);
 
     public void Begin(string sessionDirectory, string? title = null)
     {

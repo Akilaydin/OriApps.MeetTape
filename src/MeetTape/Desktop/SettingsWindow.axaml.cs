@@ -1,10 +1,13 @@
 using OriApps.MeetTape.Diagnostics;
+using OriApps.MeetTape.Audio;
+using OriApps.MeetTape.Settings;
 using OriApps.MeetTape.Updates;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace OriApps.MeetTape.Desktop;
 
@@ -18,6 +21,13 @@ public sealed partial class SettingsWindow : Window
     internal Action<string>? OpenFolder { get; set; }
     private Func<Task>? requestUpdate;
     private MainViewModel? aboutViewModel;
+    private Func<Guid, CaptureSettings, Task>? beginLevelPreview;
+    private Func<Task<CaptureStatus?>>? readLevelPreview;
+    private Func<Guid, Task>? endLevelPreview;
+    private CancellationTokenSource? levelTest;
+    private bool closed;
+    internal Func<string, Task<IReadOnlyList<MicrophoneApplicationChoice>>>? DiscoverMicrophoneApplications { get; set; }
+    internal Func<IReadOnlyList<MicrophoneApplicationChoice>, Task<string[]?>>? PickMicrophoneApplications { get; set; }
     private MainViewModel AboutModel => (MainViewModel)this.FindControl<StackPanel>("AboutPanel")!.DataContext!;
 
     public SettingsWindow()
@@ -27,6 +37,13 @@ public sealed partial class SettingsWindow : Window
         about.DataContext = new MainViewModel(); about.IsEnabled = false;
         Closed += (_, _) => { (DataContext as SettingsViewModel)?.CancelModelDownload(); (DataContext as SettingsViewModel)?.ClearSecrets(); };
         Closed += (_, _) => { if (aboutViewModel is not null) aboutViewModel.PropertyChanged -= AboutStateChanged; };
+        Closed += (_, _) => { closed = true; levelTest?.Cancel(); };
+        var tabs = this.FindControl<TabControl>("SettingsSections")!;
+        tabs.SelectionChanged += (_, e) =>
+        {
+            if (ReferenceEquals(e.Source, tabs) && tabs.SelectedItem != this.FindControl<TabItem>("RecordingTab"))
+                levelTest?.Cancel();
+        };
         Closing += async (_, e) =>
         {
             if (AboutModel.IsUpdating) { e.Cancel = true; return; }
@@ -73,6 +90,106 @@ public sealed partial class SettingsWindow : Window
             return;
         await settings.SaveAsync();
     }
+
+    internal void ConfigureLevelPreview(Func<Guid, CaptureSettings, Task> begin,
+        Func<Task<CaptureStatus?>> read, Func<Guid, Task> end)
+    {
+        beginLevelPreview = begin; readLevelPreview = read; endLevelPreview = end;
+        this.FindControl<Button>("TestAudioLevels")!.IsEnabled = true;
+    }
+
+    private CaptureSettings SelectedCaptureSettings() => DataContext is SettingsViewModel settings
+        ? new() { MicrophoneDeviceId = settings.Microphone.Id, PlaybackDeviceId = settings.Playback.Id,
+            MicrophoneMode = settings.MicrophoneMode.Value }
+        : new();
+
+    private async void TestAudioLevelsClick(object? sender, RoutedEventArgs e)
+    {
+        if (levelTest is not null) { levelTest.Cancel(); return; }
+        if (beginLevelPreview is null || readLevelPreview is null || endLevelPreview is null) return;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        levelTest = cancellation;
+        var button = this.FindControl<Button>("TestAudioLevels")!;
+        var status = this.FindControl<TextBlock>("LevelTestStatus")!;
+        Guid id = Guid.NewGuid();
+        CaptureSettings selection = SelectedCaptureSettings();
+        button.Content = "Stop level test";
+        status.Text = "Opening selected audio devices…";
+        string finalMessage = "Test stopped. No audio saved by the test.";
+        try
+        {
+            await beginLevelPreview(id, selection);
+            while (!cancellation.IsCancellationRequested)
+            {
+                if (selection != SelectedCaptureSettings())
+                {
+                    finalMessage = "Devices changed. Start another test to measure the new selection.";
+                    break;
+                }
+                var capture = await readLevelPreview();
+                if (cancellation.IsCancellationRequested) break;
+                if (capture is not { IsActive: true })
+                {
+                    finalMessage = capture?.Error ?? "Audio is no longer available. Start another test.";
+                    break;
+                }
+                bool recording = capture.RecordingDirectory is not null;
+                status.Text = recording ? "Live recording · levels from the active recording devices."
+                    : "Testing selected devices · audio is not saved. Stay quiet, then speak or play audio to compare.";
+                DisplayLevels(capture);
+                await Task.Delay(200, cancellation.Token);
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            AppDiagnostics.Error("settings", "Test audio levels", error);
+            finalMessage = "Cannot measure audio. Check selected devices and microphone permissions.";
+        }
+        finally
+        {
+            try { await endLevelPreview(id); }
+            catch (Exception error)
+            {
+                AppDiagnostics.Error("settings", "Stop audio level test", error);
+                finalMessage = "Cannot finish audio level test. Close Settings and retry.";
+            }
+            levelTest = null;
+            if (!closed)
+            {
+                DisplayLevels(null);
+                status.Text = finalMessage;
+                button.Content = "Test audio levels";
+            }
+        }
+    }
+
+    internal static double PeakDb(double peak) => double.IsFinite(peak) && peak > 0
+        ? Math.Clamp(20 * Math.Log10(peak), -90, 0) : -90;
+
+    internal void DisplayLevels(CaptureStatus? capture)
+    {
+        Display("Me", capture?.MeLevel, capture is { IsActive: true, MeUnavailable: null, Error: null },
+            capture?.MeMuted == true);
+        Display("Them", capture?.ThemLevel, capture is { IsActive: true, ThemUnavailable: null, Error: null }, false);
+        void Display(string channel, double? peak, bool available, bool muted)
+        {
+            var label = this.FindControl<TextBlock>(channel + "LiveLevel")!;
+            var meter = this.FindControl<ProgressBar>(channel + "LiveMeter")!;
+            var threshold = this.FindControl<TextBox>(channel + "SilenceThresholdDb")!;
+            double db = available && !muted ? PeakDb(peak ?? 0) : -90;
+            meter.Value = db;
+            if (muted) label.Text = "Current: Muted";
+            else if (!available) label.Text = capture is null ? "Current: —" : "Current: Unavailable";
+            else
+            {
+                string value = db <= -90 ? "≤ −90" : db.ToString("0.0", CultureInfo.InvariantCulture);
+                string state = int.TryParse(threshold.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int limit)
+                    && limit is >= -90 and <= -10 ? (peak < Math.Pow(10, limit / 20d) ? " · Quiet" : " · Active") : "";
+                label.Text = $"Current: {value} dBFS{state}";
+            }
+        }
+    }
     private Task<bool> AskModeSwitchAsync()
     {
         var cancel = new Button { Name = "CancelModeSwitch", Content = "Keep current mode" };
@@ -105,6 +222,107 @@ public sealed partial class SettingsWindow : Window
 
     private async void BrowseFfmpegClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: false);
     private async void BrowseMeetingsFolderClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: true);
+
+    private async void ChooseMicrophoneApplicationsClick(object? sender, RoutedEventArgs e) => await ChooseMicrophoneApplicationsAsync();
+
+    internal async Task ChooseMicrophoneApplicationsAsync()
+    {
+        var field = this.FindControl<TextBox>("MicrophoneApplications")!;
+        var button = this.FindControl<Button>("ChooseMicrophoneApplications")!;
+        var message = this.FindControl<TextBlock>("MicrophonePickerError")!;
+        if (!button.IsEnabled) return;
+        button.IsEnabled = false;
+        message.IsVisible = false;
+        try
+        {
+            string current = field.Text ?? "";
+            var choices = await (DiscoverMicrophoneApplications?.Invoke(current)
+                ?? Task.Run(() => MicrophoneApplicationChoices.Discover(current)));
+            if (closed) return;
+            var picked = await (PickMicrophoneApplications?.Invoke(choices) ?? ShowApplicationPickerAsync(choices));
+            if (!closed && picked is not null)
+                field.SetCurrentValue(TextBox.TextProperty, string.Join(", ", picked));
+        }
+        catch (Exception error)
+        {
+            AppDiagnostics.Error("settings", "Choose microphone applications", error);
+            message.Text = "Cannot list applications. Enter process names manually or try again.";
+            message.IsVisible = true;
+        }
+        finally { if (!closed) button.IsEnabled = true; }
+    }
+
+    private Task<string[]?> ShowApplicationPickerAsync(IReadOnlyList<MicrophoneApplicationChoice> choices)
+    {
+        var search = new TextBox { PlaceholderText = "Search applications…" };
+        var list = new StackPanel { Spacing = 4 };
+        var selected = new Dictionary<string, CheckBox>(StringComparer.OrdinalIgnoreCase);
+        foreach (var choice in choices) Add(choice);
+        var cancel = new Button { Content = "Cancel" };
+        var apply = new Button { Content = "Use selected applications" };
+        var browse = new Button { Content = "Browse .exe…" };
+        var dialog = new Window
+        {
+            Title = "Allowed microphone applications", Icon = Icon, Width = 520, Height = 530,
+            MinWidth = 380, MinHeight = 350, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            RequestedThemeVariant = ActualThemeVariant
+        };
+        var grid = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new(20), RowSpacing = 12 };
+        var help = new TextBlock
+        {
+            Text = "Select apps that may trigger recording reminders. Common apps, open windows and current microphone users are listed. Changes apply when you save Settings.",
+            TextWrapping = Avalonia.Media.TextWrapping.Wrap
+        };
+        var scroll = new ScrollViewer { Content = list, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        var actions = new WrapPanel { Children = { browse, cancel, apply } };
+        foreach (var child in actions.Children) child.Margin = new(0, 0, 8, 4);
+        Grid.SetRow(search, 1); Grid.SetRow(scroll, 2); Grid.SetRow(actions, 3);
+        grid.Children.Add(help); grid.Children.Add(search); grid.Children.Add(scroll); grid.Children.Add(actions);
+        dialog.Content = grid;
+        search.TextChanged += (_, _) =>
+        {
+            string query = search.Text?.Trim() ?? "";
+            foreach (var checkbox in selected.Values)
+                checkbox.IsVisible = (checkbox.Content?.ToString() ?? "").Contains(query, StringComparison.OrdinalIgnoreCase);
+        };
+        browse.Click += async (_, _) =>
+        {
+            try
+            {
+                using var file = (await dialog.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Choose application", AllowMultiple = false,
+                    FileTypeFilter = [new FilePickerFileType("Executables") { Patterns = ["*.exe"] }]
+                })).FirstOrDefault();
+                if (file is null) return;
+                string name = file.Name;
+                if (!MicrophoneApplicationFilter.IsValid(name)) return;
+                search.Text = "";
+                Add(new(name, name, true));
+            }
+            catch (Exception error)
+            {
+                AppDiagnostics.Error("settings", "Choose application executable", error);
+                help.Text = "Cannot choose the executable. Try another file or enter its name manually in Settings.";
+            }
+        };
+        cancel.Click += (_, _) => dialog.Close(null);
+        apply.Click += (_, _) => dialog.Close(selected.Values.Where(c => c.IsChecked == true).Select(c => (string)c.Tag!).ToArray());
+        return dialog.ShowDialog<string[]?>(this);
+
+        void Add(MicrophoneApplicationChoice choice)
+        {
+            string key = MicrophoneApplicationFilter.Normalize(choice.ProcessName);
+            if (selected.TryGetValue(key, out var existing))
+            {
+                if (choice.Selected) existing.IsChecked = true;
+                return;
+            }
+            var checkbox = new CheckBox { Content = choice.Label, Tag = choice.ProcessName, IsChecked = choice.Selected };
+            selected.Add(key, checkbox);
+            list.Children.Add(checkbox);
+        }
+    }
 
     private async Task BrowsePathAsync(bool folder)
     {
