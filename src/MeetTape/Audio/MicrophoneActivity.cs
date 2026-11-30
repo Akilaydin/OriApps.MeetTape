@@ -8,6 +8,28 @@ namespace OriApps.MeetTape.Audio;
 internal sealed record MicrophoneSession(int Pid, string? Application);
 internal sealed record MicrophoneOffer(Guid Token, string? Application);
 
+internal static class MicrophoneApplicationFilter
+{
+    internal static bool IsValid(string? name) => !string.IsNullOrWhiteSpace(name)
+        && name.Length <= 64 && !name.Any(char.IsControl)
+        && name.IndexOfAny(['/', '\\', ':', ',', ';', '*', '?', '"', '<', '>', '|']) < 0
+        && !string.IsNullOrWhiteSpace(Normalize(name));
+
+    internal static string Normalize(string name)
+    {
+        name = name.Trim();
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
+    }
+
+    internal static IReadOnlyList<MicrophoneSession> Filter(IReadOnlyList<MicrophoneSession> sessions,
+        IReadOnlyCollection<string> allowed, int ownPid)
+    {
+        var names = allowed.Select(Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return sessions.Where(s => s.Pid > 0 && s.Pid != ownPid && s.Application is { } name
+            && names.Contains(Normalize(name))).ToArray();
+    }
+}
+
 internal interface IMicrophoneSessionScanner
 {
     IReadOnlyList<MicrophoneSession> Scan();
@@ -54,11 +76,13 @@ internal sealed class WasapiMicrophoneSessionScanner : IMicrophoneSessionScanner
 
 // The COM scan runs off the UI thread. A failed read leaves the last good
 // baseline untouched instead of fabricating an app exit/reentry.
-internal sealed class MicrophoneActivityPoller(IMicrophoneSessionScanner scanner, MicrophoneOfferTracker tracker)
+internal sealed class MicrophoneActivityPoller(IMicrophoneSessionScanner scanner, MicrophoneOfferTracker tracker,
+    IReadOnlyCollection<string>? allowed = null, int ownPid = 0)
 {
     private bool reportedFailure;
 
-    public async Task<MicrophoneOffer?> PollAsync(Func<bool> canOffer)
+    public async Task<MicrophoneOffer?> PollAsync(Func<bool> canOffer,
+        Action<IReadOnlyList<MicrophoneSession>>? observe = null, Action? scanFailed = null)
     {
         IReadOnlyList<MicrophoneSession> sessions;
         try { sessions = await Task.Run(scanner.Scan); reportedFailure = false; }
@@ -69,8 +93,11 @@ internal sealed class MicrophoneActivityPoller(IMicrophoneSessionScanner scanner
                 reportedFailure = true;
                 AppDiagnostics.Error("microphone-monitor", "Enumerate capture sessions", error);
             }
+            scanFailed?.Invoke();
             return null;
         }
+        if (allowed is not null) sessions = MicrophoneApplicationFilter.Filter(sessions, allowed, ownPid);
+        observe?.Invoke(sessions);
         return tracker.Observe(sessions, canOffer());
     }
 }

@@ -12,6 +12,9 @@ public sealed record Configuration
     public CaptureSettings Capture { get; init; } = new();
     public string RecordingHotkey { get; init; } = RecordingHotkeyBinding.DefaultShortcut;
     public bool OfferRecordingOnMicrophoneUse { get; init; }
+    public List<string> MicrophoneApplications { get; init; } = [];
+    public RecordingEndSettings RecordingEnd { get; init; } = new();
+    public int TrimSilenceThresholdDb { get; init; } = -45;
     public StageSettings Stages { get; init; } = new();
     public int ChunkSeconds { get; init; } = 120;
     public string MeDisplayName { get; init; } = "Me";
@@ -23,6 +26,16 @@ public sealed record Configuration
 }
 
 public enum TranscriptionMode { CloudApi, Local, LocalBatch }
+
+public sealed record RecordingEndSettings
+{
+    public bool NotifyOnSilence { get; init; } = true;
+    public int SilenceMinutes { get; init; } = 5;
+    public int MeSilenceThresholdDb { get; init; } = -40;
+    public int ThemSilenceThresholdDb { get; init; } = -40;
+    public bool NotifyOnMicrophoneRelease { get; init; }
+    public int MicrophoneReleaseSeconds { get; init; } = 30;
+}
 
 public sealed record LocalTranscriptionSettings
 {
@@ -142,6 +155,16 @@ public static class ConfigurationLoader
             throw new InvalidDataException("meDisplayName must be 1–80 characters without control characters.");
         if (settings.Capture is null || settings.Stages is null || settings.Reminders is null || settings.Reminders.Items is null)
             throw new InvalidDataException("capture, stages and reminders must not be null.");
+        if (settings.RecordingEnd is not { } end
+            || end.SilenceMinutes is < 1 or > 120
+            || end.MeSilenceThresholdDb is < -90 or > -10
+            || end.ThemSilenceThresholdDb is < -90 or > -10
+            || end.MicrophoneReleaseSeconds is < 5 or > 600
+            || settings.TrimSilenceThresholdDb is < -90 or > -10)
+            throw new InvalidDataException("Invalid recording end settings. Check silence thresholds and notification delays.");
+        if (settings.MicrophoneApplications is null || settings.MicrophoneApplications.Count > 100
+            || settings.MicrophoneApplications.Any(name => !MicrophoneApplicationFilter.IsValid(name)))
+            throw new InvalidDataException("Enter up to 100 microphone application process names (e.g. ms-teams.exe, Zoom.exe).");
         var reminderIds = new HashSet<Guid>();
         foreach (var reminder in settings.Reminders.Items)
         {
