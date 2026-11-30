@@ -64,7 +64,7 @@ public sealed class DesktopController : IDesktopController
             this.capture = recorder.Capture;
         }
         else this.capture = capture;
-        preparation = new(config.Settings.Capture.FfmpegPath);
+        preparation = new(config.Settings.Capture.FfmpegPath, config.Settings.TrimSilenceThresholdDb);
         jobs = new(config, () => this.capture.Status.IsActive || Volatile.Read(ref awaitingTitle) is not null,
             http: http, readKey: readKey);
         this.capture.Failed += Fail;
@@ -78,7 +78,7 @@ public sealed class DesktopController : IDesktopController
     internal Task ApplyConfigurationAsync(LoadedConfiguration updated) => RunAsync(() =>
     {
         recorder?.ApplyConfiguration(updated);
-        preparation.ApplyFfmpeg(updated.Settings.Capture.FfmpegPath);
+        preparation.ApplyFfmpeg(updated.Settings.Capture.FfmpegPath, updated.Settings.TrimSilenceThresholdDb);
         jobs.ApplyConfiguration(updated);
         config = updated;
     });

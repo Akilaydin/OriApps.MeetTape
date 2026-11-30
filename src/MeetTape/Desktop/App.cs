@@ -49,6 +49,11 @@ public sealed class App : Application
     private MicrophoneActivityPoller? microphonePoller;
     private DispatcherTimer? microphoneTimer;
     private bool readingMicrophone;
+    private RecordingEndTracker? recordingEndTracker;
+    private WindowsRecordingEndNotifications? recordingEndNotifications;
+    private RecordingEndSettings? recordingEndSettings;
+    private string[] microphoneApplications = [];
+    private bool offerRecordingOnMicrophoneUse;
     private readonly List<(Guid Id, DateOnly Occurrence, string Action)> pendingReminderActions = [];
     private RecordingTaskbar? taskbar;
     private uint taskbarButtonCreated;
@@ -138,6 +143,8 @@ public sealed class App : Application
                 notifications?.Dispose();
                 reminderNotifications?.Dispose();
                 ConfigureMicrophoneOffers(false);
+                recordingEndNotifications?.Dispose();
+                recordingEndTracker = null;
                 updateChecks?.Cancel();
                 updateChecks?.Dispose();
                 timer?.Stop(); model.Detach(); tray.Dispose();
@@ -255,7 +262,10 @@ public sealed class App : Application
                 readingCapture = true;
                 try
                 {
-                    model.RefreshCapture(await controller.ReadCaptureAsync());
+                    var capture = await controller.ReadCaptureAsync();
+                    model.RefreshCapture(capture);
+                    if (recordingEndTracker?.ObserveCapture(capture) is { } endOffer)
+                        recordingEndNotifications?.Show(endOffer);
                     if (++captureTicks == 10)
                     {
                         captureTicks = 0;
@@ -273,7 +283,7 @@ public sealed class App : Application
             timer.Start();
             model.SetInfo("Close hides the window. Use tray Exit to stop MeetTape.");
             controllerReady = true;
-            ConfigureMicrophoneOffers(config.Settings.OfferRecordingOnMicrophoneUse);
+            ConfigureRecordingAssistance(config.Settings);
         }
         catch (Exception error)
         {
@@ -473,7 +483,7 @@ public sealed class App : Application
             initialized = false;
             await InitializeAsync();
         }
-        ConfigureMicrophoneOffers(updated.Settings.OfferRecordingOnMicrophoneUse);
+        ConfigureRecordingAssistance(updated.Settings);
         if (!Smoke && WindowsStartup.IsEnabled() != updated.Settings.Reminders.RunAtWindowsStartup)
         {
             try { WindowsStartup.SetEnabled(updated.Settings.Reminders.RunAtWindowsStartup); }
@@ -489,6 +499,69 @@ public sealed class App : Application
     {
         window!.ShowInTaskbar = true;
         window.Show(); window.WindowState = WindowState.Normal; window.Activate();
+    }
+
+    private void ConfigureRecordingAssistance(Configuration settings)
+    {
+        var applications = settings.MicrophoneApplications.Select(MicrophoneApplicationFilter.Normalize)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        bool microphoneChanged = !microphoneApplications.SequenceEqual(applications, StringComparer.OrdinalIgnoreCase)
+            || offerRecordingOnMicrophoneUse != settings.OfferRecordingOnMicrophoneUse;
+        bool endChanged = recordingEndSettings != settings.RecordingEnd;
+        if (microphoneChanged || endChanged)
+        {
+            ConfigureMicrophoneOffers(false);
+            recordingEndTracker = null;
+        }
+        microphoneApplications = applications;
+        offerRecordingOnMicrophoneUse = settings.OfferRecordingOnMicrophoneUse;
+        recordingEndSettings = settings.RecordingEnd;
+        if (Smoke || StartupError is not null || !controllerReady || allowShutdown) return;
+        bool endEnabled = settings.RecordingEnd.NotifyOnSilence
+            || (settings.RecordingEnd.NotifyOnMicrophoneRelease && applications.Length > 0);
+        if (endEnabled)
+        {
+            recordingEndTracker ??= new(settings.RecordingEnd);
+            if (recordingEndNotifications is null)
+            {
+                try
+                {
+                    recordingEndNotifications = new((token, stop) => _ = HandleRecordingEndAsync(token, stop),
+                        () => model.SetInfo("Windows recording end notifications are unavailable. Check Windows notifications settings."));
+                    recordingEndNotifications.Initialize();
+                }
+                catch (Exception error)
+                {
+                    AppDiagnostics.Error("recording-end", "Initialize Windows notifications", error);
+                    recordingEndNotifications?.Dispose();
+                    recordingEndNotifications = null;
+                    model.SetInfo("Cannot enable recording end notifications. Recording controls remain available.");
+                }
+            }
+        }
+        else
+        {
+            recordingEndTracker = null;
+            recordingEndNotifications?.Dispose();
+            recordingEndNotifications = null;
+        }
+        ConfigureMicrophoneOffers(applications.Length > 0 &&
+            (offerRecordingOnMicrophoneUse || settings.RecordingEnd.NotifyOnMicrophoneRelease));
+    }
+
+    private async Task HandleRecordingEndAsync(Guid token, bool stop)
+    {
+        if (allowShutdown || !controllerReady || recordingEndTracker?.Consume(token) is not { } directory || !stop) return;
+        try
+        {
+            await model.StopOnlyAsync(directory);
+            if (model.IsNaming) ShowWindow();
+        }
+        catch (Exception error)
+        {
+            AppDiagnostics.Error("recording-end", "Stop from notification", error);
+            model.SetError("Cannot stop recording. Open MeetTape to check recording status.");
+        }
     }
 
     private void ConfigureMicrophoneOffers(bool enabled)
@@ -512,7 +585,8 @@ public sealed class App : Application
                 token => _ = HandleMicrophoneStartAsync(token),
                 () => model.SetInfo("Windows microphone notifications are unavailable. Check Windows notifications settings."));
             microphoneTracker = new MicrophoneOfferTracker(Environment.ProcessId);
-            microphonePoller = new MicrophoneActivityPoller(new WasapiMicrophoneSessionScanner(), microphoneTracker);
+            microphonePoller = new MicrophoneActivityPoller(new WasapiMicrophoneSessionScanner(), microphoneTracker,
+                microphoneApplications, Environment.ProcessId);
             microphoneTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
             microphoneTimer.Tick += async (_, _) =>
             {
@@ -524,7 +598,18 @@ public sealed class App : Application
                 try
                 {
                     var offer = await poller.PollAsync(() => ReferenceEquals(tracker, microphoneTracker)
-                        && model.CanRecord && !model.IsRecording && !allowShutdown && controllerReady);
+                        && offerRecordingOnMicrophoneUse && model.CanRecord && !model.IsRecording && !allowShutdown && controllerReady,
+                        sessions =>
+                        {
+                            if (ReferenceEquals(tracker, microphoneTracker) && model.IsRecording && !allowShutdown
+                                && recordingEndTracker?.ObserveMicrophone(sessions) is { } endOffer)
+                                recordingEndNotifications?.Show(endOffer);
+                        },
+                        () =>
+                        {
+                            if (ReferenceEquals(tracker, microphoneTracker))
+                                recordingEndTracker?.MicrophoneScanFailed();
+                        });
                     if (ReferenceEquals(tracker, microphoneTracker) && offer is not null)
                         microphoneNotifications?.Show(offer);
                 }

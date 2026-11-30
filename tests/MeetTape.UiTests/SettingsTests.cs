@@ -292,6 +292,40 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task RecordingEndSettingsRoundTripAndRejectInvalidThresholds()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model }; window.Show();
+        Assert.True(window.FindControl<CheckBox>("NotifyOnSilence")!.IsChecked);
+        window.FindControl<CheckBox>("MicrophoneReleaseOffer")!.IsChecked = true;
+        window.FindControl<TextBox>("MicrophoneApplications")!.Text = "ms-teams.exe, chrome, Zoom.exe";
+        window.FindControl<TextBox>("SilenceMinutes")!.Text = "3";
+        window.FindControl<TextBox>("MeSilenceThresholdDb")!.Text = "-30";
+        window.FindControl<TextBox>("ThemSilenceThresholdDb")!.Text = "-50";
+        window.FindControl<TextBox>("MicrophoneReleaseSeconds")!.Text = "45";
+        window.FindControl<TextBox>("TrimSilenceThresholdDb")!.Text = "-35";
+        Assert.True(model.HasUnsavedChanges);
+        await model.SaveAsync();
+        Assert.True(model.Saved, model.Message);
+        var saved = ConfigurationLoader.LoadForCapture(ConfigPath).Settings;
+        Assert.Equal(new[] { "ms-teams.exe", "chrome", "Zoom.exe" }, saved.MicrophoneApplications);
+        Assert.True(saved.RecordingEnd.NotifyOnMicrophoneRelease);
+        Assert.Equal(3, saved.RecordingEnd.SilenceMinutes);
+        Assert.Equal(-30, saved.RecordingEnd.MeSilenceThresholdDb);
+        Assert.Equal(-50, saved.RecordingEnd.ThemSilenceThresholdDb);
+        Assert.Equal(45, saved.RecordingEnd.MicrophoneReleaseSeconds);
+        Assert.Equal(-35, saved.TrimSilenceThresholdDb);
+        window.Close();
+        var reopened = Model();
+        Assert.Equal("-35", reopened.TrimSilenceThresholdDb);
+        string original = File.ReadAllText(ConfigPath);
+        reopened.MeSilenceThresholdDb = "5";
+        await reopened.SaveAsync();
+        Assert.False(reopened.Saved);
+        Assert.Equal(original, File.ReadAllText(ConfigPath));
+    }
+
+    [AvaloniaFact]
     public async Task OccupiedShortcutAndFailedPersistenceKeepTheOldBindingAndReleaseTheCandidate()
     {
         using var keys = new HotkeyFixture();

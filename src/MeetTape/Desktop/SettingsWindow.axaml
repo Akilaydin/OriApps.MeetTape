@@ -43,10 +43,16 @@
           <StackPanel Spacing="8" Margin="4,8,8,8">
             <CheckBox Name="RunAtStartup" Content="Run MeetTape when Windows starts (in the tray)"
                       IsChecked="{Binding ReminderEditor.RunAtWindowsStartup}" />
-            <CheckBox Name="MicrophoneOffer" Content="Offer recording when an app uses the microphone"
+            <CheckBox Name="MicrophoneOffer" Content="Offer recording when an allowed app uses the microphone"
                       IsChecked="{Binding OfferRecordingOnMicrophoneUse}" />
-            <TextBlock Classes="muted" Text="MeetTape will ask before starting a recording."
+            <CheckBox Name="MicrophoneReleaseOffer" Content="Offer to stop recording when allowed apps release the microphone"
+                      IsChecked="{Binding NotifyOnMicrophoneRelease}" />
+            <TextBlock Text="Allowed microphone applications" />
+            <TextBox Name="MicrophoneApplications" Text="{Binding MicrophoneApplications}" PlaceholderText="ms-teams.exe, Zoom.exe, chrome.exe" />
+            <TextBlock Classes="muted" Text="Comma-separated Windows process names. Empty list disables both offers. Browsers cannot distinguish meeting tabs from other microphone use."
                        TextWrapping="Wrap" />
+            <TextBlock Text="Microphone release delay (5–600 seconds)" />
+            <TextBox Name="MicrophoneReleaseSeconds" Text="{Binding MicrophoneReleaseSeconds}" />
             <TextBlock Text="FFmpeg executable" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBox Name="FfmpegExecutable" Text="{Binding FfmpegPath}" />
@@ -76,6 +82,14 @@
             <TextBlock Text="Recording hotkey (Start / Stop)" />
             <TextBox Name="RecordingHotkey" Text="{Binding RecordingHotkey}" PlaceholderText="Ctrl+Shift+F9" />
             <TextBlock Text="Enter a combination, e.g. Ctrl+Alt+F10. Save applies it immediately." Classes="muted" TextWrapping="Wrap" />
+            <CheckBox Name="NotifyOnSilence" Content="Offer to stop recording after prolonged silence" IsChecked="{Binding NotifyOnSilence}" />
+            <TextBlock Text="Silence duration (1–120 minutes)" />
+            <TextBox Name="SilenceMinutes" Text="{Binding SilenceMinutes}" />
+            <TextBlock Text="Me silence threshold (−90 to −10 dBFS)" />
+            <TextBox Name="MeSilenceThresholdDb" Text="{Binding MeSilenceThresholdDb}" />
+            <TextBlock Text="Them silence threshold (−90 to −10 dBFS)" />
+            <TextBox Name="ThemSilenceThresholdDb" Text="{Binding ThemSilenceThresholdDb}" />
+            <TextBlock Classes="muted" Text="Both tracks must remain below their thresholds. A higher (less negative) threshold ignores more background noise. Recording never stops automatically." TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -83,6 +97,9 @@
         <ScrollViewer>
           <StackPanel Spacing="8" Margin="4,12,8,8">
             <CheckBox Content="Trim" IsChecked="{Binding Trim}" />
+            <TextBlock Text="Trim silence threshold (−90 to −10 dBFS)" />
+            <TextBox Name="TrimSilenceThresholdDb" Text="{Binding TrimSilenceThresholdDb}" />
+            <TextBlock Classes="muted" Text="A higher (less negative) threshold treats more background noise as silence. Review suggested boundaries before accepting." TextWrapping="Wrap" />
             <CheckBox Content="Transcribe" IsChecked="{Binding Transcribe}" />
             <CheckBox Content="Automatic Summary" IsChecked="{Binding Summary}" />
             <TextBlock Text="Automatic Summary applies to new recordings after transcription. Request Summary also works when automatic mode is off. Summary uploads only the complete transcript." Classes="muted" TextWrapping="Wrap" />

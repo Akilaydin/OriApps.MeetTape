@@ -52,6 +52,14 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public string FfmpegPath { get; set; }
     public string RecordingHotkey { get; set; }
     public bool OfferRecordingOnMicrophoneUse { get; set; }
+    public string MicrophoneApplications { get; set; }
+    public bool NotifyOnSilence { get; set; }
+    public string SilenceMinutes { get; set; }
+    public string MeSilenceThresholdDb { get; set; }
+    public string ThemSilenceThresholdDb { get; set; }
+    public bool NotifyOnMicrophoneRelease { get; set; }
+    public string MicrophoneReleaseSeconds { get; set; }
+    public string TrimSilenceThresholdDb { get; set; }
     public bool Trim { get; set; }
     public bool Transcribe { get; set; }
     public bool Summary { get; set; }
@@ -122,6 +130,14 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         RecordingHotkey = RecordingHotkeyBinding.Parse(settings.RecordingHotkey).Text;
         originalRecordingHotkey = RecordingHotkey;
         OfferRecordingOnMicrophoneUse = settings.OfferRecordingOnMicrophoneUse;
+        MicrophoneApplications = string.Join(", ", settings.MicrophoneApplications);
+        NotifyOnSilence = settings.RecordingEnd.NotifyOnSilence;
+        SilenceMinutes = settings.RecordingEnd.SilenceMinutes.ToString(CultureInfo.InvariantCulture);
+        MeSilenceThresholdDb = settings.RecordingEnd.MeSilenceThresholdDb.ToString(CultureInfo.InvariantCulture);
+        ThemSilenceThresholdDb = settings.RecordingEnd.ThemSilenceThresholdDb.ToString(CultureInfo.InvariantCulture);
+        NotifyOnMicrophoneRelease = settings.RecordingEnd.NotifyOnMicrophoneRelease;
+        MicrophoneReleaseSeconds = settings.RecordingEnd.MicrophoneReleaseSeconds.ToString(CultureInfo.InvariantCulture);
+        TrimSilenceThresholdDb = settings.TrimSilenceThresholdDb.ToString(CultureInfo.InvariantCulture);
         Trim = settings.Stages.Trim; Transcribe = settings.Stages.Transcribe; Summary = settings.Stages.Summary;
         ChunkSeconds = settings.ChunkSeconds.ToString(CultureInfo.InvariantCulture);
         MeDisplayName = settings.MeDisplayName;
@@ -148,7 +164,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     private string[] Fields() => [Microphone.Id ?? "", Playback.Id ?? "", MicrophoneMode.Value.ToString(), MeetingsRoot, FfmpegPath,
         Trim.ToString(), Transcribe.ToString(), Summary.ToString(), ChunkSeconds, MeDisplayName, RecordingHotkey,
-        OfferRecordingOnMicrophoneUse.ToString(),
+        OfferRecordingOnMicrophoneUse.ToString(), MicrophoneApplications, NotifyOnSilence.ToString(), SilenceMinutes,
+        MeSilenceThresholdDb, ThemSilenceThresholdDb, NotifyOnMicrophoneRelease.ToString(), MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
         TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable,
         SelectedTranscriptionMode.Value.ToString(), LocalModelPath, LocalRunnerPath, LocalLanguage, LocalThreads,
         SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable, ReminderEditor.Signature];
@@ -286,6 +303,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         return choices;
     }
 
+    private static int ParseInteger(string text, string label) =>
+        int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value)
+            ? value : throw new InvalidDataException($"{label} must be a whole number.");
+
     public async Task SaveAsync()
     {
         if (!CanSave) return;
@@ -310,6 +331,24 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 json["recordingHotkey"] = RecordingHotkey;
             if (json.ContainsKey("offerRecordingOnMicrophoneUse") || OfferRecordingOnMicrophoneUse)
                 json["offerRecordingOnMicrophoneUse"] = OfferRecordingOnMicrophoneUse;
+            var applications = MicrophoneApplications.Split([',', ';', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (json.ContainsKey("microphoneApplications") || applications.Length > 0)
+                json["microphoneApplications"] = JsonSerializer.SerializeToNode(applications);
+            var end = new RecordingEndSettings
+            {
+                NotifyOnSilence = NotifyOnSilence,
+                SilenceMinutes = ParseInteger(SilenceMinutes, "Silence duration"),
+                MeSilenceThresholdDb = ParseInteger(MeSilenceThresholdDb, "Me silence threshold"),
+                ThemSilenceThresholdDb = ParseInteger(ThemSilenceThresholdDb, "Them silence threshold"),
+                NotifyOnMicrophoneRelease = NotifyOnMicrophoneRelease,
+                MicrophoneReleaseSeconds = ParseInteger(MicrophoneReleaseSeconds, "Microphone release delay")
+            };
+            if (json.ContainsKey("recordingEnd") || end != new RecordingEndSettings())
+                json["recordingEnd"] = JsonSerializer.SerializeToNode(end, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            int trimThreshold = ParseInteger(TrimSilenceThresholdDb, "Trim silence threshold");
+            if (json.ContainsKey("trimSilenceThresholdDb") || trimThreshold != -45)
+                json["trimSilenceThresholdDb"] = trimThreshold;
             json["stages"] = new JsonObject { ["trim"] = Trim, ["transcribe"] = Transcribe, ["summary"] = Summary };
             json["chunkSeconds"] = seconds;
             if (json.ContainsKey("meDisplayName") || MeDisplayName.Trim() != "Me")

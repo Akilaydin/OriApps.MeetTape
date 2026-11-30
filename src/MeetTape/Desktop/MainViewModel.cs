@@ -529,6 +529,18 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return started;
     }
 
+    internal Task StopOnlyAsync(string expectedDirectory)
+    {
+        if (!CanRecord || !IsRecording) return Task.CompletedTask;
+        return ExecuteAsync(async () =>
+        {
+            var actual = (await controller!.ReadAsync()).Capture;
+            if (!actual.IsActive || !string.Equals(actual.RecordingDirectory, expectedDirectory, StringComparison.OrdinalIgnoreCase)) return;
+            string? directory = await controller.StopAsync();
+            if (directory is not null) BeginNaming(directory, null);
+        });
+    }
+
     public Task ToggleFromHotkeyAsync()
     {
         if (CanRecord) return ToggleAsync();
