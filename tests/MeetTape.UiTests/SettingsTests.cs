@@ -326,6 +326,65 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task ApplicationPickerKeepsUnknownSelectionsAndStagesOnlyConfirmedChoices()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model }; window.Show();
+        var field = window.FindControl<TextBox>("MicrophoneApplications")!;
+        field.Text = "Custom.exe, CHROME";
+        window.DiscoverMicrophoneApplications = current => Task.FromResult(MicrophoneApplicationChoices.Build(current,
+            ["Telegram", "chrome", "Custom"], ["slack"]));
+        window.PickMicrophoneApplications = choices =>
+        {
+            Assert.Single(choices, c => string.Equals(MicrophoneApplicationFilter.Normalize(c.ProcessName), "chrome", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(choices, c => c.Selected && c.ProcessName == "Custom.exe");
+            Assert.Contains(choices, c => c.Label.Contains("using microphone") && c.ProcessName == "slack.exe");
+            Assert.Contains(choices, c => !c.Selected && c.ProcessName == "Telegram.exe");
+            return Task.FromResult<string[]?>(null);
+        };
+        await window.ChooseMicrophoneApplicationsAsync();
+        Assert.Equal("Custom.exe, CHROME", field.Text);
+        window.PickMicrophoneApplications = choices => Task.FromResult<string[]?>(["ms-teams.exe", "Custom.exe"]);
+        await window.ChooseMicrophoneApplicationsAsync();
+        Assert.Equal("ms-teams.exe, Custom.exe", model.MicrophoneApplications);
+        Assert.Empty(ConfigurationLoader.LoadForCapture(ConfigPath).Settings.MicrophoneApplications);
+        await model.SaveAsync();
+        Assert.True(model.Saved, model.Message);
+        Assert.Equal(new[] { "ms-teams.exe", "Custom.exe" }, ConfigurationLoader.LoadForCapture(ConfigPath).Settings.MicrophoneApplications);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task LevelTestDisplaysDbAndThresholdComparisonAndStopsOnTabChange()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model }; window.Show();
+        var tabs = window.FindControl<TabControl>("SettingsSections")!;
+        tabs.SelectedItem = window.FindControl<TabItem>("RecordingTab");
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid startedId = Guid.Empty;
+        window.ConfigureLevelPreview((id, settings) =>
+        {
+            startedId = id;
+            Assert.Equal(model.Microphone.Id, settings.MicrophoneDeviceId);
+            return Task.CompletedTask;
+        }, () => Task.FromResult<CaptureStatus?>(new(true, TimeSpan.Zero, 0, 0, null) { MeLevel = .001, ThemLevel = .1 }),
+        id => { Assert.Equal(startedId, id); ended.TrySetResult(); return Task.CompletedTask; });
+        var button = window.FindControl<Button>("TestAudioLevels")!;
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.NotEqual(Guid.Empty, startedId);
+        Assert.Contains("-60.0 dBFS · Quiet", window.FindControl<TextBlock>("MeLiveLevel")!.Text);
+        Assert.Contains("-20.0 dBFS · Active", window.FindControl<TextBlock>("ThemLiveLevel")!.Text);
+        Assert.False(model.HasUnsavedChanges);
+        tabs.SelectedItem = window.FindControl<TabItem>("GeneralTab");
+        await ended.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        window.DisplayLevels(new(true, TimeSpan.Zero, 0, 0, null) { MeUnavailable = "unplugged", ThemLevel = 0 });
+        Assert.Contains("Unavailable", window.FindControl<TextBlock>("MeLiveLevel")!.Text);
+        Assert.Contains("≤ −90 dBFS", window.FindControl<TextBlock>("ThemLiveLevel")!.Text);
+        window.Close();
+    }
+
+    [AvaloniaFact]
     public async Task OccupiedShortcutAndFailedPersistenceKeepTheOldBindingAndReleaseTheCandidate()
     {
         using var keys = new HotkeyFixture();

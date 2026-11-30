@@ -456,6 +456,9 @@ public sealed class App : Application
             {
                 DataContext = settings, Icon = window.Icon, RequestedThemeVariant = window.ActualThemeVariant
             };
+            if (controller is { } currentController)
+                dialog.ConfigureLevelPreview(currentController.BeginLevelPreviewAsync,
+                    currentController.ReadLevelPreviewAsync, currentController.EndLevelPreviewAsync);
             updates ??= new AppUpdates();
             dialog.ConfigureAbout(model, updates, () => UpdateAsync(dialog));
             ShowWindow();

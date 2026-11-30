@@ -48,9 +48,13 @@
             <CheckBox Name="MicrophoneReleaseOffer" Content="Offer to stop recording when allowed apps release the microphone"
                       IsChecked="{Binding NotifyOnMicrophoneRelease}" />
             <TextBlock Text="Allowed microphone applications" />
-            <TextBox Name="MicrophoneApplications" Text="{Binding MicrophoneApplications}" PlaceholderText="ms-teams.exe, Zoom.exe, chrome.exe" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox Name="MicrophoneApplications" Text="{Binding MicrophoneApplications}" PlaceholderText="No applications selected" />
+              <Button Grid.Column="1" Name="ChooseMicrophoneApplications" Content="Choose apps…" Classes="Outline" Click="ChooseMicrophoneApplicationsClick" />
+            </Grid>
             <TextBlock Classes="muted" Text="Comma-separated Windows process names. Empty list disables both offers. Browsers cannot distinguish meeting tabs from other microphone use."
                        TextWrapping="Wrap" />
+            <TextBlock Name="MicrophonePickerError" Foreground="{DynamicResource DestructiveColor}" IsVisible="False" TextWrapping="Wrap" />
             <TextBlock Text="Microphone release delay (5–600 seconds)" />
             <TextBox Name="MicrophoneReleaseSeconds" Text="{Binding MicrophoneReleaseSeconds}" />
             <TextBlock Text="FFmpeg executable" />
@@ -78,17 +82,31 @@
             <ComboBox Name="MicrophoneModeChoice" ItemsSource="{Binding MicrophoneModes}" SelectedItem="{Binding MicrophoneMode}" HorizontalAlignment="Stretch" />
             <TextBlock Text="Windows Default keeps the current capture behavior. Windows Communications requests device-dependent Windows effects (such as noise suppression and echo cancellation); they are not guaranteed. Windows may lower other playback audio (ducking), so check Them and quiet speech after switching. Applies to the next recording only." Classes="muted" TextWrapping="Wrap" />
             <TextBlock Text="System playback (Them)" />
-            <ComboBox ItemsSource="{Binding PlaybackDevices}" SelectedItem="{Binding Playback}" HorizontalAlignment="Stretch" />
+            <ComboBox Name="PlaybackChoice" ItemsSource="{Binding PlaybackDevices}" SelectedItem="{Binding Playback}" HorizontalAlignment="Stretch" />
             <TextBlock Text="Recording hotkey (Start / Stop)" />
             <TextBox Name="RecordingHotkey" Text="{Binding RecordingHotkey}" PlaceholderText="Ctrl+Shift+F9" />
             <TextBlock Text="Enter a combination, e.g. Ctrl+Alt+F10. Save applies it immediately." Classes="muted" TextWrapping="Wrap" />
             <CheckBox Name="NotifyOnSilence" Content="Offer to stop recording after prolonged silence" IsChecked="{Binding NotifyOnSilence}" />
             <TextBlock Text="Silence duration (1–120 minutes)" />
             <TextBox Name="SilenceMinutes" Text="{Binding SilenceMinutes}" />
-            <TextBlock Text="Me silence threshold (−90 to −10 dBFS)" />
-            <TextBox Name="MeSilenceThresholdDb" Text="{Binding MeSilenceThresholdDb}" />
-            <TextBlock Text="Them silence threshold (−90 to −10 dBFS)" />
-            <TextBox Name="ThemSilenceThresholdDb" Text="{Binding ThemSilenceThresholdDb}" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBlock Text="Me silence threshold (−90 to −10 dBFS)" />
+              <TextBlock Grid.Column="1" Name="MeLiveLevel" Text="Current: —" Classes="muted" />
+            </Grid>
+            <Grid ColumnDefinitions="100,*" ColumnSpacing="12">
+              <TextBox Name="MeSilenceThresholdDb" Text="{Binding MeSilenceThresholdDb}" />
+              <ProgressBar Grid.Column="1" Name="MeLiveMeter" Minimum="-90" Maximum="0" Value="-90" Height="7" VerticalAlignment="Center" Foreground="#27AA78" />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBlock Text="Them silence threshold (−90 to −10 dBFS)" />
+              <TextBlock Grid.Column="1" Name="ThemLiveLevel" Text="Current: —" Classes="muted" />
+            </Grid>
+            <Grid ColumnDefinitions="100,*" ColumnSpacing="12">
+              <TextBox Name="ThemSilenceThresholdDb" Text="{Binding ThemSilenceThresholdDb}" />
+              <ProgressBar Grid.Column="1" Name="ThemLiveMeter" Minimum="-90" Maximum="0" Value="-90" Height="7" VerticalAlignment="Center" Foreground="#6478DE" />
+            </Grid>
+            <Button Name="TestAudioLevels" Content="Test audio levels" Classes="Outline" HorizontalAlignment="Left" IsEnabled="False" Click="TestAudioLevelsClick" />
+            <TextBlock Name="LevelTestStatus" Classes="muted" Text="Measure the current noise floor before choosing thresholds. No audio is saved." TextWrapping="Wrap" />
             <TextBlock Classes="muted" Text="Both tracks must remain below their thresholds. A higher (less negative) threshold ignores more background noise. Recording never stops automatically." TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>

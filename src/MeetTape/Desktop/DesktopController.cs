@@ -40,6 +40,9 @@ public sealed class DesktopController : IDesktopController
     private volatile LoadedConfiguration config;
     private readonly Mp3Recorder? recorder;
     private readonly CaptureCoordinator capture;
+    private readonly Func<CaptureSettings, CaptureSources> openPreviewSources;
+    private volatile CaptureCoordinator? levelPreview;
+    private Guid? levelPreviewId;
     private readonly PostRecordingWorkflow preparation;
     private readonly ProcessingJobs jobs;
     internal Func<string, Guid, string> RecycleRecording { get; set; } = (directory, id) => WindowsRecycleBin.Recycle(directory, id);
@@ -58,6 +61,7 @@ public sealed class DesktopController : IDesktopController
         Func<CaptureSettings, CaptureSources>? openSources = null)
     {
         this.config = config;
+        openPreviewSources = openSources ?? AudioDevices.Open;
         if (capture is null)
         {
             recorder = new Mp3Recorder(config, openSources is null ? null : () => openSources(this.config.Settings.Capture));
@@ -84,6 +88,46 @@ public sealed class DesktopController : IDesktopController
     });
     internal Task<CaptureStatus> ReadCaptureAsync() => Task.Run(() => capture.Status);
 
+    // A settings-only probe reuses the exact mono PCM level calculation without
+    // starting a recorder, opening files, or creating a session.
+    internal Task BeginLevelPreviewAsync(Guid id, CaptureSettings settings) => RunAsync(() =>
+    {
+        StopLevelPreview();
+        if (capture.Status.IsActive) return;
+        CaptureCoordinator? probe = null;
+        probe = new(() => openPreviewSources(settings), (channel, args, format, _) =>
+        {
+            using var packet = AudioPacket.Copy(args, format);
+            probe!.ReportLevel(channel, packet);
+        });
+        try { probe.Start(); levelPreview = probe; levelPreviewId = id; }
+        catch { probe.Dispose(); throw; }
+    });
+
+    internal Task<CaptureStatus?> ReadLevelPreviewAsync() => Task.Run<CaptureStatus?>(() =>
+    {
+        var recording = capture.Status;
+        return recording.IsActive ? recording : levelPreview?.Status;
+    });
+
+    internal async Task EndLevelPreviewAsync(Guid id)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (levelPreviewId == id) await Task.Run(StopLevelPreview).ConfigureAwait(false);
+        }
+        finally { gate.Release(); }
+    }
+
+    private void StopLevelPreview()
+    {
+        var preview = levelPreview;
+        levelPreview = null;
+        levelPreviewId = null;
+        preview?.Dispose();
+    }
+
     public Task<DesktopSnapshot> ReadAsync() => Task.Run(() => new DesktopSnapshot(capture.Status,
         jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
         !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle)) { SummaryEnabled = config.Settings.Stages.Summary });
@@ -94,6 +138,7 @@ public sealed class DesktopController : IDesktopController
         if (awaitingTitle is not null) throw new InvalidOperationException("Finish naming the stopped recording first.");
         try
         {
+            StopLevelPreview();
             jobs.PauseAndWait();
             preparation.CancelAndWait();
             capture.Start();
@@ -298,7 +343,8 @@ public sealed class DesktopController : IDesktopController
                     finally
                     {
                         bool recording = capture.Status.IsActive;
-                        capture.Dispose();
+                        try { StopLevelPreview(); }
+                        finally { capture.Dispose(); }
                         if (capture.Status.Error is null && (recording ||
                             (awaitingTitle is not null && awaitingTitle == capture.RecordingDirectory)))
                         {
