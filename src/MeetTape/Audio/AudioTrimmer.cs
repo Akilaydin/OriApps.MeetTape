@@ -8,7 +8,7 @@ namespace OriApps.MeetTape.Audio;
 public sealed record TrimSuggestion(double StartSeconds, double EndSeconds, bool HasActivity);
 public sealed class AudioPreparationShutdownException(string message) : InvalidOperationException(message);
 
-public sealed class AudioTrimmer(string ffmpegPath)
+public sealed class AudioTrimmer(string ffmpegPath, int silenceThresholdDb = -45)
 {
     private const int SampleRate = 48000;
 
@@ -35,22 +35,25 @@ public sealed class AudioTrimmer(string ffmpegPath)
         double? silenceStart = null;
         bool seenSilence = false;
         await RunAsync(ffmpegPath, ["-hide_banner", "-nostats", "-nostdin", "-i", path, "-af",
-            "asetpts=PTS-STARTPTS,silencedetect=noise=-45dB:d=0.5", "-f", "null", "-"], line =>
+            FormattableString.Invariant($"asetpts=PTS-STARTPTS,silencedetect=noise={silenceThresholdDb}dB:d=0.5,ametadata=mode=print"),
+            "-f", "null", "-"], line =>
         {
-            if (NumberAfter(line, "silence_start:") is { } start)
+            // Frame metadata reports silence_end only when audio actually resumes.
+            // The filter's ordinary EOF log also reports silence_end, with a rounded
+            // timestamp that need not exactly match the saved session duration.
+            if (NumberAfter(line, "lavfi.silence_start=") is { } start)
             {
                 silenceStart = Math.Clamp(start, 0, duration);
                 seenSilence = true;
             }
-            if (NumberAfter(line, "silence_end:") is { } end && silenceStart is { } began)
+            if (NumberAfter(line, "lavfi.silence_end=") is { } end && silenceStart is { } began)
             {
                 end = Math.Clamp(end, 0, duration);
                 if (began <= 1d / SampleRate && first == 0) first = end;
-                last = duration - end <= 2d / SampleRate ? began : duration;
                 silenceStart = null;
             }
         }, cancellationToken);
-        // Some FFmpeg versions report only silence_start for the final silent interval.
+        // No resumption metadata means silence continued to EOF.
         if (silenceStart is { } trailing)
         {
             last = trailing;

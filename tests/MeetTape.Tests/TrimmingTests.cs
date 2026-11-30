@@ -67,6 +67,15 @@ public sealed class TrimmingTests : IDisposable
     }
 
     [Fact]
+    public async Task TrailingSilenceDetectedEvenWhenSavedDurationDiffersFromDecoderTimestamp()
+    {
+        string directory = await SessionAsync([(1, 2)], [(1, 3)]);
+        var found = await new AudioTrimmer("ffmpeg").SuggestAsync(directory, 4.001, default);
+        Assert.True(found.HasActivity);
+        Assert.InRange(found.EndSeconds, 3.09, 3.12);
+    }
+
+    [Fact]
     public async Task NoActivityAcceptsFullOriginalsWithoutEmptyDerivatives()
     {
         string directory = await SessionAsync([], []);
