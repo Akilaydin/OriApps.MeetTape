@@ -218,12 +218,51 @@
                          FontSize="12" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
-              <TextBox Name="MeetingSearch" Text="{Binding SearchText}" Width="275"
-                       PlaceholderText="Search by title or date..." />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                <TextBox Name="MeetingSearch" Text="{Binding SearchText}" MinWidth="190"
+                         PlaceholderText="Search meetings…" />
+                <Button Grid.Column="1" Name="MeetingSearchScopes" Content="Search in" Classes="Outline" AutomationProperties.Name="Search categories">
+                  <Button.Flyout>
+                    <Flyout Placement="Bottom">
+                      <StackPanel Spacing="6">
+                        <CheckBox FontFamily="Segoe UI" Content="Title" IsChecked="{Binding SearchTitle, Mode=TwoWay}" />
+                        <CheckBox FontFamily="Segoe UI" Content="Date" IsChecked="{Binding SearchDate, Mode=TwoWay}" />
+                        <CheckBox FontFamily="Segoe UI" Content="Tags" IsChecked="{Binding SearchTags, Mode=TwoWay}" />
+                        <CheckBox FontFamily="Segoe UI" Content="Summary" IsChecked="{Binding SearchSummary, Mode=TwoWay}" />
+                        <CheckBox FontFamily="Segoe UI" Content="Transcript" IsChecked="{Binding SearchTranscript, Mode=TwoWay}" />
+                      </StackPanel>
+                    </Flyout>
+                  </Button.Flyout>
+                </Button>
+              </Grid>
+              <TextBlock Classes="muted" Text="Searching documents…" IsVisible="{Binding SearchingDocuments}" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+              <ComboBox Name="MeetingStatusFilter" ItemsSource="{Binding StatusFilters}" SelectedIndex="{Binding StatusFilter, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" AutomationProperties.Name="Filter by processing status" />
+              <Button Grid.Column="1" Content="Filter tags" Classes="Outline" AutomationProperties.Name="Filter by tags">
+                <Button.Flyout>
+                  <Flyout Placement="Bottom">
+                    <ScrollViewer MaxHeight="240" VerticalScrollBarVisibility="Auto">
+                      <ItemsControl ItemsSource="{Binding KnownTags}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="x:String">
+                            <Button Content="{Binding}" Classes="Outline" Margin="0,2" Click="TagFilterClick" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                    </ScrollViewer>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
+              </Grid>
               <Button Name="ImportMediaButton" Content="Import audio or video" Click="ImportMediaClick"
                       Classes="Outline" HorizontalAlignment="Right" IsEnabled="{Binding CanImportMedia}" />
             </StackPanel>
           </Grid>
+          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasTagFilters}">
+            <TextBlock Text="{Binding ActiveTagFilters, StringFormat='Tags: {0}'}" VerticalAlignment="Center" />
+            <Button Content="Clear tags" Classes="Outline" Click="ClearTagsClick" />
+          </StackPanel>
           <Border Classes="surface" ClipToBounds="True">
             <Grid RowDefinitions="Auto,Auto">
               <Grid ColumnDefinitions="3*,1.55*,1*,1.35*,38" ColumnSpacing="10"
@@ -239,6 +278,8 @@
                 <ListBox.ContextMenu>
                   <ContextMenu Name="SessionMenu">
                     <MenuItem Name="OpenSessionFolder" Header="Open folder" IsEnabled="{Binding CanOpen}" Click="FolderClick" />
+                    <MenuItem Name="CopyMeetingPath" Header="Copy path" IsEnabled="{Binding CanOpen}" Click="CopyPathClick" />
+                    <MenuItem Name="RenameMeeting" Header="Rename / edit tags" IsEnabled="{Binding CanEditMeeting}" Click="MeetingDetailsClick" />
                     <MenuItem Name="OpenTranscript" Header="Transcript" IsEnabled="{Binding CanOpenTranscript}" Click="TranscriptClick" />
                     <MenuItem Name="OpenSummaryFile" Header="Summary file" IsEnabled="{Binding CanOpenSummary}" Click="SummaryFileClick" />
                     <MenuItem Name="CopyMenu" Header="Copy" IsEnabled="{Binding CanCopyDocument}">
@@ -263,14 +304,24 @@
                         <StackPanel Margin="16,8,4,8" VerticalAlignment="Center" Spacing="4">
                           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                      TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
-                          <TextBlock Classes="muted" Text="{Binding TranscriptionProfile}" FontSize="11"
-                                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding TranscriptionProfile}" />
+                          <TextBlock Classes="muted" Text="{Binding LibraryPreview}" FontSize="11"
+                                     TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
+                          <ItemsControl ItemsSource="{Binding Tags}">
+                            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="x:String">
+                                <Button Classes="Outline" Content="{Binding}" Margin="0,1,4,1" Padding="5,1"
+                                        FontSize="10" Click="TagFilterClick" ToolTip.Tip="Filter by this tag" />
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
                         </StackPanel>
                         <TextBlock Grid.Column="1" Classes="muted" Text="{Binding Date}" FontSize="12"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                         <TextBlock Grid.Column="2" Text="{Binding Duration}" FontSize="12"
                                    VerticalAlignment="Center" FontFamily="Consolas" />
-                        <Border Grid.Column="3" BorderBrush="{DynamicResource BorderColor}" BorderThickness="1"
+                        <StackPanel Grid.Column="3" VerticalAlignment="Center" Spacing="4" Margin="0,5">
+                        <Border BorderBrush="{DynamicResource BorderColor}" BorderThickness="1"
                                 CornerRadius="7" Padding="8,5" HorizontalAlignment="Left" VerticalAlignment="Center"
                                 ToolTip.Tip="{Binding Progress}">
                           <StackPanel Orientation="Horizontal" Spacing="6">
@@ -278,6 +329,12 @@
                             <TextBlock Text="{Binding DisplayStatus}" FontSize="11" FontWeight="Medium" />
                           </StackPanel>
                         </Border>
+                        <StackPanel IsVisible="{Binding ShowProcessingProgress}" Spacing="3">
+                          <ProgressBar Value="{Binding ProgressPercent}" IsIndeterminate="{Binding ProgressIsIndeterminate}"
+                                       Minimum="0" Maximum="100" Height="5" AutomationProperties.Name="{Binding ProcessingLabel}" />
+                          <TextBlock Classes="muted" Text="{Binding ProcessingLabel}" FontSize="10" TextWrapping="Wrap" />
+                        </StackPanel>
+                        </StackPanel>
                         <Button Grid.Column="4" Name="SessionActions" Classes="Ghost" Content="⋯"
                                 Click="SessionActionsClick" Width="32" Height="32" Padding="0" FontSize="19"
                                 HorizontalContentAlignment="Center" VerticalContentAlignment="Center"

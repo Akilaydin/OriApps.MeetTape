@@ -8,7 +8,6 @@ using Avalonia.Platform.Storage;
 using OriApps.MeetTape.Sessions;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
-using Avalonia.Data;
 using System.Diagnostics;
 
 namespace OriApps.MeetTape.Desktop;
@@ -134,30 +133,28 @@ public sealed partial class MainWindow : Window
         OpenSelected(null);
         e.Handled = true;
     }
+    private void TagFilterClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Content: string tag }) Model.ToggleTagFilter(tag);
+    }
+
+    private void ClearTagsClick(object? sender, RoutedEventArgs e) => Model.ClearTagFilters();
+
+    private async void CopyPathClick(object? sender, RoutedEventArgs e)
+    {
+        if (Model.SelectedSession is not { } row) return;
+        try { await WriteClipboardAsync(Path.GetFullPath(row.Directory)); Model.SetInfo("Meeting path copied."); }
+        catch (Exception) { Model.SetError("Cannot copy the meeting folder path."); }
+    }
+
     private void MeetingDetailsClick(object? sender, RoutedEventArgs e)
     {
-        if (Model.SelectedSession is null) return;
-        var text = new TextBox { Name = "MeetingDetailsText", IsReadOnly = true, AcceptsReturn = true,
-            TextWrapping = Avalonia.Media.TextWrapping.Wrap };
-        text.Bind(TextBox.TextProperty, new Binding(nameof(MainViewModel.SelectedMeetingDetails)) { Source = Model });
-        var copy = new Button { Name = "CopyMeetingDetails", Content = "Copy details" };
-        var close = new Button { Content = "Close" };
-        var panel = new StackPanel { Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 12,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right };
-        panel.Children.Add(copy); panel.Children.Add(close);
-        var content = new Grid { Margin = new Avalonia.Thickness(20), RowDefinitions = new RowDefinitions("*,Auto"), RowSpacing = 12 };
-        content.Children.Add(text); Grid.SetRow(panel, 1); content.Children.Add(panel);
-        var dialog = new Window { Title = "Meeting details", Icon = Icon, Width = 620, Height = 460,
-            MinWidth = 440, MinHeight = 320, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            RequestedThemeVariant = ThemeVariant.Light, Content = content };
-        close.Click += (_, _) => dialog.Close();
-        copy.Click += async (_, _) =>
-        {
-            try { await WriteClipboardAsync(Model.SelectedMeetingDetails); Model.SetInfo("Meeting details copied."); }
-            catch (Exception) { Model.SetError("Cannot copy details. Select the text and press Ctrl+C."); }
-        };
+        if (Model.SelectedSession is not { } row) return;
+        bool edit = sender is MenuItem { Name: "RenameMeeting" };
+        var dialog = new MeetingDetailsWindow(Model, row, WriteClipboardAsync, edit) { Icon = Icon, RequestedThemeVariant = ActualThemeVariant };
         _ = dialog.ShowDialog(this);
     }
+
     private void OpenSelected(string? name)
     {
         if (Model.SelectedSession is not { } session) return;

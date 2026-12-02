@@ -30,7 +30,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private string? meNotificationDeviceId, themNotificationDeviceId;
     private readonly Queue<OperationNotice> processingIssues = new();
     private DesktopSnapshot snapshot = new(new(false, TimeSpan.Zero, 0, 0, null), [], null, null, false, null);
-    private bool refreshing;
+    private readonly SemaphoreSlim refreshGate = new(1);
     private bool busy;
     private bool importing;
     private bool updating;
@@ -41,6 +41,158 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private SessionRow? selected;
     private SessionRow[] allSessions = [];
     private string searchText = "";
+    private readonly MeetingDocuments documents = new();
+    private readonly HashSet<string> tagFilters = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? activeSearch;
+    private Dictionary<string, string> documentMatches = new(StringComparer.OrdinalIgnoreCase);
+    private string? searchPreferencesPath;
+
+    internal void LoadSearchPreferences(string directory)
+    {
+        searchPreferencesPath = Path.Combine(directory, "library-search.json");
+        try
+        {
+            if (!File.Exists(searchPreferencesPath)) return;
+            var saved = System.Text.Json.JsonSerializer.Deserialize<bool[]>(File.ReadAllText(searchPreferencesPath));
+            if (saved is not { Length: 5 }) return;
+            (searchTitle, searchDate, searchTags, searchSummary, searchTranscript) = (saved[0], saved[1], saved[2], saved[3], saved[4]);
+            ApplySearchChange();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        { AppDiagnostics.Error("ui", "Load library search preferences", ex); }
+    }
+
+    private void SaveSearchPreferences()
+    {
+        if (searchPreferencesPath is not { } target) return;
+        string temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporary, System.Text.Json.JsonSerializer.Serialize(new[] { SearchTitle, SearchDate, SearchTags, SearchSummary, SearchTranscript }));
+            File.Move(temporary, target, overwrite: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            AppDiagnostics.Error("ui", "Save library search preferences", ex);
+            try { File.Delete(temporary); } catch (Exception err) when (err is IOException or UnauthorizedAccessException) { }
+        }
+    }
+    private bool searchTitle = true, searchDate = true, searchTags = true, searchSummary = true, searchTranscript = true;
+    public bool SearchTitle { get => searchTitle; set => SetSearchScope(ref searchTitle, value); }
+    public bool SearchDate { get => searchDate; set => SetSearchScope(ref searchDate, value); }
+    public bool SearchTags { get => searchTags; set => SetSearchScope(ref searchTags, value); }
+    public bool SearchSummary { get => searchSummary; set => SetSearchScope(ref searchSummary, value); }
+    public bool SearchTranscript { get => searchTranscript; set => SetSearchScope(ref searchTranscript, value); }
+    public bool SearchingDocuments { get; private set; }
+    public bool HasTagFilters => tagFilters.Count > 0;
+    public string ActiveTagFilters => string.Join(", ", tagFilters);
+    public IReadOnlyList<string> KnownTags { get; private set; } = [];
+    private int statusFilter;
+    public IReadOnlyList<string> StatusFilters { get; } =
+        ["All statuses", "Unprocessed", "Processing", "Paused", "Failed", "Completed", "Canceled"];
+    public int StatusFilter
+    {
+        get => statusFilter;
+        set
+        {
+            if (value < 0 || value >= StatusFilters.Count || value == statusFilter) return;
+            statusFilter = value;
+            UpdateSessionList();
+            Changed();
+        }
+    }
+
+    private void SetSearchScope(ref bool field, bool value)
+    {
+        if (field == value) return;
+        field = value;
+        SaveSearchPreferences();
+        ApplySearchChange();
+    }
+
+    private void ApplySearchChange()
+    {
+        documentMatches.Clear();
+        UpdateSessionList();
+        StartDocumentSearch(debounce: true);
+        Changed();
+    }
+
+    public void ToggleTagFilter(string tag)
+    {
+        if (!tagFilters.Add(tag)) tagFilters.Remove(tag);
+        UpdateSessionList();
+        Changed();
+    }
+
+    public void ClearTagFilters()
+    {
+        tagFilters.Clear();
+        UpdateSessionList();
+        Changed();
+    }
+
+    private void StartDocumentSearch(bool debounce)
+    {
+        activeSearch?.Cancel();
+        var query = searchText.Trim();
+        if (query.Length == 0 || !allSessions.Any(row => (SearchSummary && row.HasSummary) || (SearchTranscript && row.HasTranscript)))
+        {
+            activeSearch = null;
+            SearchingDocuments = false;
+            return;
+        }
+        SearchingDocuments = debounce || SearchingDocuments;
+        activeSearch = new();
+        _ = FindDocumentsAsync(query, SearchSummary, SearchTranscript, allSessions, debounce, activeSearch);
+    }
+
+    private async Task FindDocumentsAsync(string query, bool summary, bool transcript,
+        SessionRow[] rows, bool debounce, CancellationTokenSource request)
+    {
+        try
+        {
+            var token = request.Token;
+            if (debounce) await Task.Delay(180, token);
+            var results = await Task.Run(() =>
+            {
+                var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in rows)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string? match = summary && row.HasSummary ? documents.Find(row.Directory, "summary.md", query, token) : null;
+                    if (match is not null) found[row.Directory] = $"Summary: {match}";
+                    else if (transcript && row.HasTranscript && documents.Find(row.Directory, "transcription.md", query, token) is { } speech)
+                        found[row.Directory] = $"Transcript: {speech}";
+                }
+                return found;
+            }, token);
+            if (!ReferenceEquals(activeSearch, request)) return;
+            documentMatches = results;
+            UpdateSessionList();
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (ReferenceEquals(activeSearch, request))
+            {
+                activeSearch = null;
+                SearchingDocuments = false;
+                Changed();
+            }
+            request.Dispose();
+        }
+    }
+
+    internal SessionRow? CurrentMeeting(SessionRow row) => allSessions.FirstOrDefault(item => SameMeeting(item, row));
+
+    internal async Task SaveMeetingLibraryAsync(SessionRow row, string? title, string[] tags)
+    {
+        if (!row.CanEditLibrary || row.Id is not { } id || shutdownStarted)
+            throw new InvalidOperationException("The selected meeting cannot be changed.");
+        await Task.Run(() => MeetingLibraryMetadata.Save(row.Directory, id, title, tags));
+        await RefreshAsync();
+    }
     public ObservableCollection<SessionRow> Sessions { get; } = [];
     public string SearchText
     {
@@ -49,8 +201,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         {
             if (searchText == value) return;
             searchText = value ?? "";
-            UpdateSessionList();
-            Changed();
+            ApplySearchChange();
         }
     }
     public SessionRow? SelectedSession { get => selected; set { selected = value; Changed(); } }
@@ -132,6 +283,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         && !(snapshot.Preparing && string.Equals(snapshot.PreparationDirectory, selected.Directory, StringComparison.OrdinalIgnoreCase));
     public string SummaryLabel => selected?.CanRestoreSummary == true ? "Restore Summary" : "Request Summary";
     public bool CanOpen => selected is not null;
+    public bool CanEditMeeting => selected?.CanEditLibrary == true && !busy && !updating && !shutdownStarted;
     public bool CanOpenTranscript => selected?.HasTranscript == true;
     public bool CanOpenSummary => selected?.HasSummary == true;
     public bool CanCopyDocument => CanOpenTranscript || CanOpenSummary;
@@ -424,8 +576,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     public async Task RefreshAsync()
     {
-        if (controller is null || refreshing) return;
-        refreshing = true;
+        if (controller is null) return;
+        await refreshGate.WaitAsync();
         try
         {
             var updated = await controller.ReadAsync();
@@ -442,13 +594,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
             snapshot = updated;
             foreach (var meeting in updated.Sessions)
                 if (meeting.Data is { JobState: JobState.Completed or JobState.Canceled, Error: null } completed) ClearProcessingIssues(completed.Id);
-            allSessions = updated.Sessions.OrderByDescending(s => s.Data?.StartedAtUtc).Select(session =>
-            {
-                var row = SessionRow.From(session);
-                return updated.Capture.IsActive && string.Equals(session.Directory, updated.Capture.RecordingDirectory, StringComparison.OrdinalIgnoreCase)
-                    ? row with { Duration = updated.Capture.Duration.ToString(updated.Capture.Duration.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss") } : row;
-            }).ToArray();
+            allSessions = updated.LibraryRows ?? SessionRow.Project(updated, documents);
+            KnownTags = MeetingLibraryMetadata.Normalize(allSessions.SelectMany(row => row.Tags))
+                .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
             UpdateSessionList();
+            if (!SearchingDocuments && activeSearch is null) StartDocumentSearch(debounce: false);
             if (!shutdownStarted && snapshot.AwaitingTitleDirectory is { } awaiting && NamingDirectory is null)
             {
                 var data = snapshot.Sessions.FirstOrDefault(s => s.Directory == awaiting)?.Data;
@@ -462,7 +612,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             AppDiagnostics.Error("sessions", "Refresh", error);
             SetError(AppDiagnostics.UserMessage(error, "Cannot refresh sessions; check meeting folder and metadata permissions."));
         }
-        finally { refreshing = false; }
+        finally { refreshGate.Release(); }
     }
 
     private static bool SameMeeting(SessionRow a, SessionRow b) => a.Id is { } id && b.Id is not null ? id == b.Id :
@@ -472,8 +622,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         var previousSelection = selected;
         string query = searchText.Trim();
-        var rows = allSessions.Where(s => s.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase)
-            || s.Date.Contains(query, StringComparison.CurrentCultureIgnoreCase)).ToArray();
+        var rows = allSessions.Where(row => (statusFilter == 0 || row.StatusGroup == statusFilter)
+            && tagFilters.All(tag => row.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
+            && (query.Length == 0
+                || (SearchTitle && row.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                || (SearchDate && row.Date.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                || (SearchTags && row.Tags.Any(tag => tag.Contains(query, StringComparison.CurrentCultureIgnoreCase)))
+                || documentMatches.ContainsKey(row.Directory)))
+            .Select(row => documentMatches.TryGetValue(row.Directory, out string? match) ? row with { SearchMatch = match } : row).ToArray();
         for (int i = Sessions.Count - 1; i >= 0; i--)
             if (!rows.Any(row => SameMeeting(row, Sessions[i]))) Sessions.RemoveAt(i);
         for (int i = 0; i < rows.Length; i++)
@@ -485,7 +641,9 @@ public sealed class MainViewModel : INotifyPropertyChanged
             else
             {
                 if (existing != i) Sessions.Move(existing, i);
-                if (Sessions[i] != rows[i]) Sessions[i] = rows[i];
+                var current = Sessions[i];
+                var row = rows[i];
+                if (current != row with { Tags = current.Tags } || !current.Tags.SequenceEqual(row.Tags)) Sessions[i] = row;
             }
         }
         selected = previousSelection is null ? null : Sessions.FirstOrDefault(s => SameMeeting(s, previousSelection));
@@ -651,7 +809,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             importing = false;
             if (!shutdownStarted)
             {
-                busy = false; await RefreshAsync();
+                await RefreshAsync();
+                busy = false;
                 if (operationError is not null) ErrorText = operationError;
             }
             Changed();
@@ -759,6 +918,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public void SetInfo(string message) { InfoText = message; Changed(); }
     public void Detach()
     {
+        activeSearch?.Cancel();
+        activeSearch = null;
         if (controller is not null)
         {
             controller.Notice -= OnNotice;
@@ -794,7 +955,28 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
     public bool CanRestoreSummary { get; init; }
     public bool CanCancel { get; init; }
     public bool CanDelete { get; init; }
-    public static SessionRow From(StoredSession session)
+    public string SummaryPreview { get; init; } = "Summary required";
+    public string? SearchMatch { get; init; }
+    public string LibraryPreview => SearchMatch ?? SummaryPreview;
+    public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
+    internal string? CustomTitle { get; init; }
+    public bool CanEditLibrary { get; init; }
+    public int StatusGroup { get; init; }
+    public bool ShowProcessingProgress { get; init; }
+    public bool ProgressIsIndeterminate { get; init; }
+    public string ProcessingLabel { get; init; } = "";
+    internal static SessionRow[] Project(DesktopSnapshot snapshot, MeetingDocuments documents) =>
+        snapshot.Sessions.OrderByDescending(session => session.Data?.StartedAtUtc).Select(session =>
+        {
+            var row = From(session, documents);
+            var capture = snapshot.Capture;
+            return capture.IsActive && string.Equals(session.Directory, capture.RecordingDirectory, StringComparison.OrdinalIgnoreCase)
+                ? row with { Duration = capture.Duration.ToString(capture.Duration.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss") }
+                : row;
+        }).ToArray();
+
+    public static SessionRow From(StoredSession session) => From(session, new MeetingDocuments());
+    internal static SessionRow From(StoredSession session, MeetingDocuments documents)
     {
         var data = session.Data;
         StageProgress? trim = null, transcription = null;
@@ -807,8 +989,21 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
             needsPreparation ? "Awaiting trim choice" : awaitingImportProcessing ? "Ready to transcribe" : data.Retry is { } retry ? $"Retry {retry.Attempts}: {retry.NextAttemptUtc.ToLocalTime():HH:mm:ss}" :
             data.JobState == JobState.Paused ? "Paused" : data.Stages.Values.All(s => !s.Enabled || s.Status is StageState.Completed or StageState.AwaitingRequest) ?
             "Completed" : data.JobState.ToString();
-        string progress = transcription?.TotalChunks is { } total ? $"Chunks: {transcription.CompletedChunks}/{total}" :
-            data?.Stages.FirstOrDefault(s => s.Value.Status == StageState.Running).Key is { } stage ? stage : "";
+        string? activeStage = data?.Stages.FirstOrDefault(s => s.Value.Status == StageState.Running).Key;
+        bool determinate = activeStage == "transcribe" && transcription?.TotalChunks is > 0;
+        string progress = activeStage switch
+        {
+            "trim" => "Trimming audio",
+            "prepare" => "Preparing audio",
+            "transcribe" when determinate => $"Transcribing: {transcription!.CompletedChunks}/{transcription.TotalChunks} chunks",
+            "transcribe" => "Transcribing",
+            "assemble" => "Assembling transcript",
+            "summary" => "Generating summary",
+            _ when status.StartsWith("Retry ", StringComparison.Ordinal) => status,
+            _ when status == "NotStarted" => "Queued",
+            _ when status == "Running" => "Processing",
+            _ => ""
+        };
         bool hasTranscript = File.Exists(Path.Combine(session.Directory, "transcription.md"));
         bool hasSummary = File.Exists(Path.Combine(session.Directory, "summary.md"));
         StageProgress? summary = null;
@@ -817,10 +1012,43 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
         string[] deviceWarnings = data is null ? [] : new[] { ("Me", data.MeTiming), ("Them", data.ThemTiming) }
             .Where(track => MainViewModel.HadEndpointInterruption(track.Item2))
             .Select(track => $"{track.Item1}: {track.Item2.LastIssue}").ToArray();
-        return new(session.Directory, data?.Id, data?.Title ?? "Unnamed meeting", data?.StartedAtUtc.ToLocalTime().ToString("g") ?? "",
-            status, progress, transcription?.TotalChunks is > 0 ? 100d * transcription.CompletedChunks / transcription.TotalChunks.Value : 0,
-            session.Diagnostic, needsPreparation, hasTranscript, hasSummary)
+        var library = MeetingLibraryMetadata.Empty;
+        string? diagnostic = session.Diagnostic;
+        bool canEdit = data is not null && data.RecordingState != RecordingState.Recording;
+        if (data is not null)
         {
+            try { library = MeetingLibraryMetadata.Read(session.Directory); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+            {
+                diagnostic = string.Join(" ", new[] { diagnostic, "Meeting library metadata could not be read." }.OfType<string>());
+                canEdit = false;
+            }
+        }
+        int statusGroup = status switch
+        {
+            "Failed" or "Interrupted" or "Invalid metadata" => 4,
+            "Canceled" => 6,
+            "Completed" => 5,
+            "Awaiting trim choice" or "Ready to transcribe" => 1,
+            "Paused" when data?.Error is { Length: > 0 } => 4,
+            "Paused" => 3,
+            "NotStarted" when data is not null && !ProcessingJobs.Eligible(data) => 1,
+            "Running" or "NotStarted" => 2,
+            _ when data?.Retry is not null => 2,
+            _ => -1
+        };
+        return new(session.Directory, data?.Id, library.Title ?? data?.Title ?? "Unnamed meeting", data?.StartedAtUtc.ToLocalTime().ToString("g") ?? "",
+            status, transcription?.TotalChunks is { } total ? $"Chunks: {transcription.CompletedChunks}/{total}" : progress, determinate ? Math.Clamp(100d * transcription!.CompletedChunks / transcription.TotalChunks!.Value, 0, 100) : 0,
+            diagnostic, needsPreparation, hasTranscript, hasSummary)
+        {
+            SummaryPreview = hasSummary ? documents.Preview(session.Directory) : activeStage == "summary" ? "Generating summary…" : "Summary required",
+            Tags = library.Tags.Length == 0 ? Array.Empty<string>() : library.Tags,
+            CustomTitle = library.Title,
+            CanEditLibrary = canEdit,
+            StatusGroup = statusGroup,
+            ShowProcessingProgress = statusGroup == 2 || activeStage == "trim" && data?.JobState != JobState.Paused,
+            ProgressIsIndeterminate = !determinate,
+            ProcessingLabel = status.StartsWith("Retry ", StringComparison.Ordinal) ? status : progress,
             Duration = data?.DurationSeconds is { } seconds && seconds < TimeSpan.MaxValue.TotalSeconds
                 ? TimeSpan.FromSeconds(seconds).ToString(seconds >= 3600 ? @"hh\:mm\:ss" : @"mm\:ss") : "--:--",
             TranscriptionProfile = data is null ? "" : data.Processing.TranscriptionMode switch
