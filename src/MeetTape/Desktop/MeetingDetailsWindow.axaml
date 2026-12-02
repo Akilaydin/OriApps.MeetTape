@@ -1,0 +1,66 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shad="clr-namespace:ShadUI;assembly=ShadUI"
+        x:Class="OriApps.MeetTape.Desktop.MeetingDetailsWindow"
+        Title="Meeting details" Width="640" Height="590" MinWidth="440" MinHeight="385"
+        WindowStartupLocation="CenterOwner" Background="{DynamicResource WindowBackgroundColor}" FontFamily="Segoe UI">
+  <Window.Styles>
+    <shad:ShadTheme />
+    <Style Selector="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource ForegroundColor}" />
+    </Style>
+    <Style Selector="TextBlock.label">
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Foreground" Value="{DynamicResource ForegroundLeadColor}" />
+    </Style>
+    <Style Selector="Border.surface">
+      <Setter Property="Background" Value="{DynamicResource CardBackgroundColor}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderColor}" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="CornerRadius" Value="12" />
+      <Setter Property="Padding" Value="16" />
+    </Style>
+  </Window.Styles>
+  <Grid RowDefinitions="Auto,*,Auto">
+    <Border Padding="22,16" Background="{DynamicResource CardBackgroundColor}"
+            BorderThickness="0,0,0,1" BorderBrush="{DynamicResource BorderColor}">
+      <StackPanel Spacing="5">
+        <TextBlock Text="MEETING DETAILS" Classes="label" FontSize="11" LetterSpacing="1.1" />
+        <TextBlock Name="DetailsTitle" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap" />
+        <TextBlock Name="DetailsOverview" Classes="label" TextWrapping="Wrap" />
+      </StackPanel>
+    </Border>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <StackPanel Margin="22,16" Spacing="13">
+        <Border Name="LibraryEditor" Classes="surface">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Library" FontSize="16" FontWeight="SemiBold" />
+            <TextBox Name="TitleEditor" PlaceholderText="Meeting name" MaxLength="200" AutomationProperties.Name="Meeting name" />
+            <WrapPanel Name="TagChips" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <AutoCompleteBox Name="TagEditor" PlaceholderText="Add a tag" AutomationProperties.Name="Add a tag"
+                               MinimumPrefixLength="1" FilterMode="Contains" />
+              <Button Grid.Column="1" Content="Add tag" Classes="Outline" Click="AddTagClick" />
+            </Grid>
+            <TextBlock Name="EditError" Foreground="{DynamicResource DestructiveColor}" TextWrapping="Wrap" IsVisible="False" />
+          </StackPanel>
+        </Border>
+        <Border Classes="surface">
+          <StackPanel Spacing="8">
+            <TextBlock Text="Processing and diagnostics" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock Name="DetailsProfile" Classes="label" TextWrapping="Wrap" />
+            <TextBox Name="MeetingDetailsText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+    <Border Grid.Row="2" Padding="22,13" Background="{DynamicResource CardBackgroundColor}"
+            BorderThickness="0,1,0,0" BorderBrush="{DynamicResource BorderColor}">
+      <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+        <Button Name="CopyMeetingDetails" Content="Copy details" Classes="Outline" Click="CopyClick" />
+        <Button Grid.Column="1" Content="Close" Classes="Outline" Click="CloseClick" />
+        <Button Grid.Column="2" Name="SaveLibrary" Content="Save changes" Classes="Primary" Click="SaveClick" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
