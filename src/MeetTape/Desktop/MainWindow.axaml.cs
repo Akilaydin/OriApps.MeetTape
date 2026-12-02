@@ -21,12 +21,36 @@ public sealed partial class MainWindow : Window
     internal Action<string>? OpenPath { get; set; }
     public bool AllowClose { get; set; }
     private MainViewModel Model => (MainViewModel)DataContext!;
+    private MainViewModel? observedModel;
+    private string? observedNamingDirectory;
+    private MeetingTagEditor NamingEditor => this.FindControl<MeetingTagEditor>("NamingTagEditor")!;
+
     public MainWindow()
     {
         AvaloniaXamlLoader.Load(this);
-        DataContextChanged += (_, _) => this.FindControl<ListBox>("SessionList")!.ContextMenu!.DataContext = DataContext;
+        DataContextChanged += (_, _) =>
+        {
+            this.FindControl<ListBox>("SessionList")!.ContextMenu!.DataContext = DataContext;
+            if (observedModel is not null) observedModel.PropertyChanged -= NamingChanged;
+            observedModel = DataContext as MainViewModel;
+            observedNamingDirectory = null;
+            if (observedModel is not null) observedModel.PropertyChanged += NamingChanged;
+            NamingChanged(null, new(null));
+        };
+        Closed += (_, _) => { if (observedModel is not null) observedModel.PropertyChanged -= NamingChanged; };
         Closing += (_, e) => { if (!AllowClose) { e.Cancel = true; Hide(); } };
     }
+    private void NamingChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (observedModel is not { } model || observedNamingDirectory == model.NamingDirectory) return;
+        observedNamingDirectory = model.NamingDirectory;
+        NamingEditor.Reset(model.NamingTags, () => model.RecentTags, tags =>
+        {
+            model.UpdateNamingTags(tags);
+            return Task.CompletedTask;
+        });
+    }
+
     private void LightThemeClick(object? sender, RoutedEventArgs e) => SetMainTheme(ThemeVariant.Light);
     private void DarkThemeClick(object? sender, RoutedEventArgs e) => SetMainTheme(ThemeVariant.Dark);
     private void SetMainTheme(ThemeVariant theme)
@@ -61,8 +85,16 @@ public sealed partial class MainWindow : Window
 
     private async void RecordClick(object? sender, RoutedEventArgs e) => await Model.ToggleAsync();
     private async void MuteMeClick(object? sender, RoutedEventArgs e) => await Model.ToggleMeMuteAsync();
-    private async void ContinueClick(object? sender, RoutedEventArgs e) => await Model.ContinuePreparationAsync();
-    private async void StartNextClick(object? sender, RoutedEventArgs e) => await Model.StartNextRecordingAsync();
+    private async void ContinueClick(object? sender, RoutedEventArgs e)
+    {
+        if (Model.CanName && await NamingEditor.CommitPendingAsync())
+            await Model.ContinuePreparationAsync();
+    }
+    private async void StartNextClick(object? sender, RoutedEventArgs e)
+    {
+        if (Model.CanStartNextRecording && await NamingEditor.CommitPendingAsync())
+            await Model.StartNextRecordingAsync();
+    }
     private void PrepareClick(object? sender, RoutedEventArgs e) => Model.PrepareSelected();
     private async void AcceptClick(object? sender, RoutedEventArgs e) => await Model.ChooseAsync(TrimDecision.Accept);
     private async void SkipClick(object? sender, RoutedEventArgs e) => await Model.ChooseAsync(TrimDecision.Skip);
