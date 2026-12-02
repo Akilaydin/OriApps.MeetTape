@@ -594,12 +594,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             snapshot = updated;
             foreach (var meeting in updated.Sessions)
                 if (meeting.Data is { JobState: JobState.Completed or JobState.Canceled, Error: null } completed) ClearProcessingIssues(completed.Id);
-            allSessions = await Task.Run(() => updated.Sessions.OrderByDescending(s => s.Data?.StartedAtUtc).Select(session =>
-            {
-                var row = SessionRow.From(session, documents);
-                return updated.Capture.IsActive && string.Equals(session.Directory, updated.Capture.RecordingDirectory, StringComparison.OrdinalIgnoreCase)
-                    ? row with { Duration = updated.Capture.Duration.ToString(updated.Capture.Duration.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss") } : row;
-            }).ToArray());
+            allSessions = updated.LibraryRows ?? SessionRow.Project(updated, documents);
             KnownTags = MeetingLibraryMetadata.Normalize(allSessions.SelectMany(row => row.Tags))
                 .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
             UpdateSessionList();
@@ -970,6 +965,16 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
     public bool ShowProcessingProgress { get; init; }
     public bool ProgressIsIndeterminate { get; init; }
     public string ProcessingLabel { get; init; } = "";
+    internal static SessionRow[] Project(DesktopSnapshot snapshot, MeetingDocuments documents) =>
+        snapshot.Sessions.OrderByDescending(session => session.Data?.StartedAtUtc).Select(session =>
+        {
+            var row = From(session, documents);
+            var capture = snapshot.Capture;
+            return capture.IsActive && string.Equals(session.Directory, capture.RecordingDirectory, StringComparison.OrdinalIgnoreCase)
+                ? row with { Duration = capture.Duration.ToString(capture.Duration.TotalHours >= 1 ? @"hh\:mm\:ss" : @"mm\:ss") }
+                : row;
+        }).ToArray();
+
     public static SessionRow From(StoredSession session) => From(session, new MeetingDocuments());
     internal static SessionRow From(StoredSession session, MeetingDocuments documents)
     {

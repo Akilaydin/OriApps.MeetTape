@@ -13,6 +13,7 @@ public sealed record DesktopSnapshot(CaptureStatus Capture, IReadOnlyList<Stored
     string? PreparationDirectory, TrimSuggestion? Suggestion, bool Preparing, string? AwaitingTitleDirectory)
 {
     public bool SummaryEnabled { get; init; }
+    internal SessionRow[]? LibraryRows { get; init; }
 }
 
 public interface IDesktopController
@@ -45,6 +46,7 @@ public sealed class DesktopController : IDesktopController
     private Guid? levelPreviewId;
     private readonly PostRecordingWorkflow preparation;
     private readonly ProcessingJobs jobs;
+    private readonly MeetingDocuments libraryDocuments = new();
     internal Func<string, Guid, string> RecycleRecording { get; set; } = (directory, id) => WindowsRecycleBin.Recycle(directory, id);
     private readonly SemaphoreSlim gate = new(1);
     private volatile bool closing;
@@ -128,9 +130,13 @@ public sealed class DesktopController : IDesktopController
         preview?.Dispose();
     }
 
-    public Task<DesktopSnapshot> ReadAsync() => Task.Run(() => new DesktopSnapshot(capture.Status,
-        jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
-        !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle)) { SummaryEnabled = config.Settings.Stages.Summary });
+    public Task<DesktopSnapshot> ReadAsync() => Task.Run(() =>
+    {
+        var current = new DesktopSnapshot(capture.Status,
+            jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
+            !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle)) { SummaryEnabled = config.Settings.Stages.Summary };
+        return current with { LibraryRows = SessionRow.Project(current, libraryDocuments) };
+    });
 
     public Task StartAsync() => RunAsync(() =>
     {
