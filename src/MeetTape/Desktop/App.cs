@@ -246,6 +246,7 @@ public sealed class App : Application
             StartUpdateChecks();
             if (!File.Exists(ConfigPath)) await OpenSettingsAsync();
             var config = await Task.Run(() => ConfigurationLoader.LoadForCapture(ConfigPath));
+            model.LoadSearchPreferences(config.Directory);
             reminderScheduler = new ReminderScheduler(Path.Combine(Path.GetDirectoryName(ConfigPath)!, "reminder-progress.json"), config.Settings.Reminders);
             reminderScheduler.Alert = alert => reminderNotifications?.Show(alert) == true;
             controller = new DesktopController(config);

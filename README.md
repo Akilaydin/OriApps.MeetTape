@@ -17,6 +17,8 @@ Copyright (C) 2026 OriApps. Licensed under GPL-3.0-only.
    If an audio device disconnects while recording, the other track continues; MeetTape warns about missing audio and records silence on the unavailable track until capture resumes. Windows Default follows the new default endpoint. A specifically selected device may also switch to an available endpoint (preferably Windows Default) for the current recording only; future recordings still use the configured selection. Windows notifications announce a successful switch. A saved device interruption remains in Details, but does not change a completed recording's status. Real encoder/storage errors still stop the recording.
 3. Follow session progress, retry/errors and resume paused work in the window. **Cancel processing** skips Name / Trim after Stop or stops processing the selected meeting, retaining its audio and checkpoints. Canceled work stays stopped after restart; use **Resume processing** or unfinished **Name / Trim** to continue explicitly. Right-click a meeting row or use its three-dot menu for files, Copy, Name / Trim, Resume, Summary, Cancel, Delete and full Details. Double-click opens its folder. Enable **Automatic Summary** in Settings / Processing to create Summary after transcription for new recordings. **Request Summary** also works with automatic mode off once a complete transcript exists.
 
+Use **Search in** to choose which meeting fields and documents to search locally. Filter by status or tags. In **Details**, rename a meeting or edit its tags without changing its folder; **Copy path** copies that folder from the row menu. The library previews existing Summaries without an additional API request.
+
 Use **Import audio or video** in the meeting library to copy the first audio track from a supported local file (up to three hours) into a new meeting. The source is never modified. Exit cancels an in-progress import and waits for its cleanup. Imports have one mixed track, not separate microphone and playback tracks. Confirm or change the suggested meeting name, then accept or skip trimming if enabled. MeetTape starts the configured processing automatically after those choices.
 
 Launching MeetTape again reopens its existing window and keeps that instance's recording or processing running.
@@ -58,6 +60,7 @@ Final folders use `Weekly sync_13.10.2026 10-30 01h25m`: title, local start time
   transcription.md   # Complete transcript
   summary.md         # Optional Summary
   session.json       # Saved state and progress
+  library.json       # Display title override and manual tags, if edited
 ```
 
 ## Documentation

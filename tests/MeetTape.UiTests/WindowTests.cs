@@ -219,6 +219,123 @@ public sealed class WindowTests
     }
 
     [AvaloniaFact]
+    public async Task LibraryEditsStayWithTheOriginalFolderAndSearchRespectsScope()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var basis = fake.Snapshot.Sessions[0];
+        var data = Published(basis.Data!) with { Title = "Original name", JobState = JobState.Running,
+            Stages = new(basis.Data!.Stages) { ["transcribe"] = new(true, StageState.Running, 1, 3) } };
+        SessionStore.Save(basis.Directory, data);
+        using var processingLease = SessionStore.AcquireLease(basis.Directory);
+        string manifest = File.ReadAllText(Path.Combine(basis.Directory, "session.json"));
+        File.WriteAllText(Path.Combine(basis.Directory, "summary.md"), "# Notes\n- **Decision** about [delivery](https://example.test).");
+        File.WriteAllText(Path.Combine(basis.Directory, "transcription.md"), new string('x', 8190) + "quiet signal");
+        fake.Snapshot = fake.Snapshot with { Sessions = [basis with { Data = data }] };
+
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        string? copiedPath = null;
+        window.WriteClipboard = text => { copiedPath = text; return Task.CompletedTask; };
+        window.Show();
+        await model.RefreshAsync();
+        Assert.Equal("Decision about delivery.", Assert.Single(model.Sessions).SummaryPreview);
+        window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
+        Click(window, "CopyMeetingPath");
+        Assert.Equal(basis.Directory, copiedPath);
+
+        Click(window, "RenameMeeting");
+        var details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
+        Assert.Equal(window.ActualThemeVariant, details.ActualThemeVariant);
+        details.FindControl<TextBox>("TitleEditor")!.Text = "Renamed discussion";
+        details.FindControl<AutoCompleteBox>("TagEditor")!.Text = "Work";
+        var add = details.GetLogicalDescendants().OfType<Button>().Single(button => Equals(button.Content, "Add tag"));
+        add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Click(details, "SaveLibrary");
+        await WaitFor(() => window.OwnedWindows.Count() == 0);
+        Assert.Equal("Renamed discussion", Assert.Single(model.Sessions).Title);
+        Assert.Equal("Work", Assert.Single(Assert.Single(model.Sessions).Tags));
+        Assert.Equal(manifest, File.ReadAllText(Path.Combine(basis.Directory, "session.json")));
+        window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
+        Click(window, "CopyMeetingPath");
+        Assert.Equal(basis.Directory, copiedPath);
+        var finished = Published(data);
+        SessionStore.Save(basis.Directory, finished);
+        fake.Snapshot = fake.Snapshot with { Sessions = [basis with { Data = finished }] };
+        await model.RefreshAsync();
+        Assert.Equal("Renamed discussion", Assert.Single(model.Sessions).Title);
+
+        model.LoadSearchPreferences(fixture.Root);
+        model.SearchText = "QUIET SIGNAL";
+        await WaitFor(() => !model.SearchingDocuments);
+        Assert.StartsWith("Transcript:", Assert.Single(model.Sessions).SearchMatch);
+        var searchScopes = window.FindControl<Button>("MeetingSearchScopes")!;
+        searchScopes.Flyout!.ShowAt(searchScopes);
+        var scopeContent = Assert.IsType<StackPanel>(Assert.IsType<Flyout>(searchScopes.Flyout).Content);
+        var transcriptScope = scopeContent.Children.OfType<CheckBox>().Single(check => Equals(check.Content, "Transcript"));
+        Assert.True(transcriptScope.IsChecked);
+        transcriptScope.IsChecked = false;
+        searchScopes.Flyout.Hide();
+        await WaitFor(() => !model.SearchingDocuments);
+        Assert.False(model.SearchTranscript);
+        Assert.Empty(model.Sessions);
+        model.SearchText = "delivery";
+        await WaitFor(() => !model.SearchingDocuments);
+        Assert.StartsWith("Summary:", Assert.Single(model.Sessions).SearchMatch);
+        model.SearchText = "work";
+        Assert.Single(model.Sessions);
+        model.ToggleTagFilter("WORK");
+        Assert.Single(model.Sessions);
+        model.ToggleTagFilter("Personal");
+        Assert.Empty(model.Sessions);
+        model.ClearTagFilters();
+
+        var reopened = new MainViewModel(fake);
+        reopened.LoadSearchPreferences(fixture.Root);
+        await reopened.RefreshAsync();
+        Assert.False(reopened.SearchTranscript);
+        Assert.Equal("Renamed discussion", Assert.Single(reopened.Sessions).Title);
+        reopened.Detach();
+        Close(window, model);
+    }
+
+    [AvaloniaFact]
+    public async Task StatusFilterDistinguishesFailedPausedAndUnprocessedAndProgressShowsCurrentStage()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var basis = fake.Snapshot.Sessions[0];
+        var data = basis.Data!;
+        StoredSession Make(string key, JobState state, string? error, Dictionary<string, StageProgress> stages) =>
+            basis with { Directory = Path.Combine(fixture.Root, key), Data = data with
+                { Id = Guid.NewGuid(), Title = key, JobState = state, Error = error, Stages = stages } };
+        fake.Snapshot = fake.Snapshot with { Sessions =
+        [
+            Make("failed", JobState.Paused, "Provider rejected request", new() { ["transcribe"] = new(true, StageState.Paused) }),
+            Make("paused", JobState.Paused, null, new() { ["transcribe"] = new(true, StageState.Paused) }),
+            Make("unprocessed", JobState.NotStarted, null, new() { ["trim"] = new(true, StageState.AwaitingUser) }),
+            Make("transcribing", JobState.Running, null, new() { ["transcribe"] = new(true, StageState.Running, 3, 10) }),
+            Make("assembling", JobState.Running, null, new() { ["transcribe"] = new(true, StageState.Completed, 10, 10), ["assemble"] = new(true, StageState.Running) }),
+        ] };
+        var model = new MainViewModel(fake);
+        await model.RefreshAsync();
+        var transcribing = model.Sessions.Single(row => row.Title == "transcribing");
+        Assert.True(transcribing.ShowProcessingProgress);
+        Assert.False(transcribing.ProgressIsIndeterminate);
+        Assert.Equal(30, transcribing.ProgressPercent);
+        Assert.Contains("3/10", transcribing.ProcessingLabel);
+        var assembling = model.Sessions.Single(row => row.Title == "assembling");
+        Assert.True(assembling.ProgressIsIndeterminate);
+        Assert.Equal("Assembling transcript", assembling.ProcessingLabel);
+        foreach (var (index, title) in new[] { (1, "unprocessed"), (3, "paused"), (4, "failed") })
+        {
+            model.StatusFilter = index;
+            Assert.Equal(title, Assert.Single(model.Sessions).Title);
+        }
+        model.Detach();
+    }
+
+    [AvaloniaFact]
     public async Task MeetingDetailsKeepLiveChunkProgressAndFailureTextCopyable()
     {
         using var fixture = new Fixture();
