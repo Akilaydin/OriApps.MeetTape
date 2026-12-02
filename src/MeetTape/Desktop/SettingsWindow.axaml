@@ -27,12 +27,10 @@
             BorderThickness="0,0,0,1" Padding="24,16">
       <StackPanel Spacing="4">
         <TextBlock Text="Settings" FontSize="24" FontWeight="SemiBold" />
-        <TextBlock Classes="muted" Text="{Binding ConfigurationPath}" TextTrimming="CharacterEllipsis"
-                   ToolTip.Tip="{Binding ConfigurationPath}" />
       </StackPanel>
     </Border>
     <Border Grid.Row="1" Classes="surface" Margin="20,16,20,0" />
-    <TabControl Name="SettingsSections" Grid.Row="1" Margin="32,28,32,12" Background="Transparent" IsEnabled="{Binding CanSave}">
+    <TabControl Name="SettingsSections" Grid.Row="1" Margin="32,28,32,12" Background="Transparent">
       <TabControl.ItemsPanel>
         <ItemsPanelTemplate>
           <WrapPanel />
@@ -41,36 +39,36 @@
       <TabItem Name="GeneralTab" Header="General">
         <ScrollViewer HorizontalScrollBarVisibility="Disabled">
           <StackPanel Spacing="8" Margin="4,8,8,8">
-            <CheckBox Name="RunAtStartup" Content="Run MeetTape when Windows starts (in the tray)"
+            <CheckBox Name="RunAtStartup" Tag="Startup" Click="SimpleToggleChanged" Content="Run MeetTape when Windows starts (in the tray)"
                       IsChecked="{Binding ReminderEditor.RunAtWindowsStartup}" />
-            <CheckBox Name="MicrophoneOffer" Content="Offer recording when an allowed app uses the microphone"
+            <CheckBox Name="MicrophoneOffer" Tag="OfferRecordingOnMicrophoneUse" Click="SimpleToggleChanged" Content="Offer recording when an allowed app uses the microphone"
                       IsChecked="{Binding OfferRecordingOnMicrophoneUse}" />
-            <CheckBox Name="MicrophoneReleaseOffer" Content="Offer to stop recording when allowed apps release the microphone"
+            <CheckBox Name="MicrophoneReleaseOffer" Tag="NotifyOnMicrophoneRelease" Click="SimpleToggleChanged" Content="Offer to stop recording when allowed apps release the microphone"
                       IsChecked="{Binding NotifyOnMicrophoneRelease}" />
             <TextBlock Text="Allowed microphone applications" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBox Name="MicrophoneApplications" Text="{Binding MicrophoneApplications}" PlaceholderText="No applications selected" />
+              <TextBox Name="MicrophoneApplications" Tag="MicrophoneApplications" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding MicrophoneApplications}" PlaceholderText="No applications selected" />
               <Button Grid.Column="1" Name="ChooseMicrophoneApplications" Content="Choose apps…" Classes="Outline" Click="ChooseMicrophoneApplicationsClick" />
             </Grid>
             <TextBlock Classes="muted" Text="Comma-separated Windows process names. Empty list disables both offers. Browsers cannot distinguish meeting tabs from other microphone use."
                        TextWrapping="Wrap" />
             <TextBlock Name="MicrophonePickerError" Foreground="{DynamicResource DestructiveColor}" IsVisible="False" TextWrapping="Wrap" />
             <TextBlock Text="Microphone release delay (5–600 seconds)" />
-            <TextBox Name="MicrophoneReleaseSeconds" Text="{Binding MicrophoneReleaseSeconds}" />
+            <TextBox Name="MicrophoneReleaseSeconds" Tag="MicrophoneReleaseSeconds" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding MicrophoneReleaseSeconds}" />
             <TextBlock Text="FFmpeg executable" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBox Name="FfmpegExecutable" Text="{Binding FfmpegPath}" />
+              <TextBox Name="FfmpegExecutable" Tag="FfmpegPath" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding FfmpegPath}" />
               <Button Grid.Column="1" Name="BrowseFfmpeg" Classes="Outline" Content="Browse…"
                       AutomationProperties.Name="Choose FFmpeg executable" Click="BrowseFfmpegClick" />
             </Grid>
             <TextBlock Text="Meetings folder" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <TextBox Name="MeetingsFolder" Text="{Binding MeetingsRoot}" />
+              <TextBox Name="MeetingsFolder" Tag="MeetingsRoot" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding MeetingsRoot}" />
               <Button Grid.Column="1" Name="BrowseMeetingsFolder" Classes="Outline" Content="Browse…"
                       AutomationProperties.Name="Choose meetings folder" Click="BrowseMeetingsFolderClick" />
             </Grid>
             <TextBlock Text="Meeting preview lines" />
-            <ComboBox Name="LibraryPreviewLines" ItemsSource="{Binding LibraryPreviewLineOptions}"
+            <ComboBox Name="LibraryPreviewLines" Tag="LibraryPreviewLines" SelectionChanged="SimpleSelectionChanged" ItemsSource="{Binding LibraryPreviewLineOptions}"
                       SelectedItem="{Binding LibraryPreviewLines, Mode=TwoWay}" HorizontalAlignment="Left"
                       MinWidth="100" AutomationProperties.Name="Meeting preview lines" />
             <TextBlock Classes="muted" Text="Applies to summaries and search matches in the library. Text that does not fit ends with an ellipsis."
@@ -83,24 +81,24 @@
         <ScrollViewer>
           <StackPanel Spacing="8" Margin="4,12,8,8">
             <TextBlock Text="Microphone (Me)" />
-            <ComboBox Name="MicrophoneChoice" ItemsSource="{Binding Microphones}" SelectedItem="{Binding Microphone}" HorizontalAlignment="Stretch" />
+            <ComboBox Name="MicrophoneChoice" Tag="Microphone" SelectionChanged="SimpleSelectionChanged" ItemsSource="{Binding Microphones}" SelectedItem="{Binding Microphone}" HorizontalAlignment="Stretch" />
             <TextBlock Text="Microphone processing (Me only)" />
-            <ComboBox Name="MicrophoneModeChoice" ItemsSource="{Binding MicrophoneModes}" SelectedItem="{Binding MicrophoneMode}" HorizontalAlignment="Stretch" />
+            <ComboBox Name="MicrophoneModeChoice" Tag="MicrophoneMode" SelectionChanged="SimpleSelectionChanged" ItemsSource="{Binding MicrophoneModes}" SelectedItem="{Binding MicrophoneMode}" HorizontalAlignment="Stretch" />
             <TextBlock Text="Windows Default keeps the current capture behavior. Windows Communications requests device-dependent Windows effects (such as noise suppression and echo cancellation); they are not guaranteed. Windows may lower other playback audio (ducking), so check Them and quiet speech after switching. Applies to the next recording only." Classes="muted" TextWrapping="Wrap" />
             <TextBlock Text="System playback (Them)" />
-            <ComboBox Name="PlaybackChoice" ItemsSource="{Binding PlaybackDevices}" SelectedItem="{Binding Playback}" HorizontalAlignment="Stretch" />
+            <ComboBox Name="PlaybackChoice" Tag="Playback" SelectionChanged="SimpleSelectionChanged" ItemsSource="{Binding PlaybackDevices}" SelectedItem="{Binding Playback}" HorizontalAlignment="Stretch" />
             <TextBlock Text="Recording hotkey (Start / Stop)" />
-            <TextBox Name="RecordingHotkey" Text="{Binding RecordingHotkey}" PlaceholderText="Ctrl+Shift+F9" />
-            <TextBlock Text="Enter a combination, e.g. Ctrl+Alt+F10. Save applies it immediately." Classes="muted" TextWrapping="Wrap" />
-            <CheckBox Name="NotifyOnSilence" Content="Offer to stop recording after prolonged silence" IsChecked="{Binding NotifyOnSilence}" />
+            <TextBox Name="RecordingHotkey" Tag="RecordingHotkey" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding RecordingHotkey}" PlaceholderText="Ctrl+Shift+F9" />
+            <TextBlock Text="Enter a combination, e.g. Ctrl+Alt+F10. Press Enter or leave the field to apply it." Classes="muted" TextWrapping="Wrap" />
+            <CheckBox Name="NotifyOnSilence" Tag="NotifyOnSilence" Click="SimpleToggleChanged" Content="Offer to stop recording after prolonged silence" IsChecked="{Binding NotifyOnSilence}" />
             <TextBlock Text="Silence duration (1–120 minutes)" />
-            <TextBox Name="SilenceMinutes" Text="{Binding SilenceMinutes}" />
+            <TextBox Name="SilenceMinutes" Tag="SilenceMinutes" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding SilenceMinutes}" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
               <TextBlock Text="Me silence threshold (−90 to −10 dBFS)" />
               <TextBlock Grid.Column="1" Name="MeLiveLevel" Text="Current: —" Classes="muted" />
             </Grid>
             <Grid ColumnDefinitions="100,*" ColumnSpacing="12">
-              <TextBox Name="MeSilenceThresholdDb" Text="{Binding MeSilenceThresholdDb}" />
+              <TextBox Name="MeSilenceThresholdDb" Tag="MeSilenceThresholdDb" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding MeSilenceThresholdDb}" />
               <ProgressBar Grid.Column="1" Name="MeLiveMeter" Minimum="-90" Maximum="0" Value="-90" Height="7" VerticalAlignment="Center" Foreground="#27AA78" />
             </Grid>
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
@@ -108,7 +106,7 @@
               <TextBlock Grid.Column="1" Name="ThemLiveLevel" Text="Current: —" Classes="muted" />
             </Grid>
             <Grid ColumnDefinitions="100,*" ColumnSpacing="12">
-              <TextBox Name="ThemSilenceThresholdDb" Text="{Binding ThemSilenceThresholdDb}" />
+              <TextBox Name="ThemSilenceThresholdDb" Tag="ThemSilenceThresholdDb" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding ThemSilenceThresholdDb}" />
               <ProgressBar Grid.Column="1" Name="ThemLiveMeter" Minimum="-90" Maximum="0" Value="-90" Height="7" VerticalAlignment="Center" Foreground="#6478DE" />
             </Grid>
             <Button Name="TestAudioLevels" Content="Test audio levels" Classes="Outline" HorizontalAlignment="Left" IsEnabled="False" Click="TestAudioLevelsClick" />
@@ -120,15 +118,15 @@
       <TabItem Name="ProcessingTab" Header="Processing">
         <ScrollViewer>
           <StackPanel Spacing="8" Margin="4,12,8,8">
-            <CheckBox Content="Trim" IsChecked="{Binding Trim}" />
+            <CheckBox Content="Trim" IsChecked="{Binding Trim}" Tag="Trim" Click="SimpleToggleChanged" />
             <TextBlock Text="Trim silence threshold (−90 to −10 dBFS)" />
-            <TextBox Name="TrimSilenceThresholdDb" Text="{Binding TrimSilenceThresholdDb}" />
+            <TextBox Name="TrimSilenceThresholdDb" Tag="TrimSilenceThresholdDb" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding TrimSilenceThresholdDb}" />
             <TextBlock Classes="muted" Text="A higher (less negative) threshold treats more background noise as silence. Review suggested boundaries before accepting." TextWrapping="Wrap" />
-            <CheckBox Content="Transcribe" IsChecked="{Binding Transcribe}" />
-            <CheckBox Content="Automatic Summary" IsChecked="{Binding Summary}" />
+            <CheckBox Content="Transcribe" IsChecked="{Binding Transcribe}" Tag="Transcribe" Click="SimpleToggleChanged" />
+            <CheckBox Content="Automatic Summary" IsChecked="{Binding Summary}" Tag="Summary" Click="SimpleToggleChanged" IsEnabled="{Binding Transcribe}" />
             <TextBlock Text="Automatic Summary applies to new recordings after transcription. Request Summary also works when automatic mode is off. Summary uploads only the complete transcript." Classes="muted" TextWrapping="Wrap" />
-            <TextBlock Text="Chunk duration (1–340 seconds)" /><TextBox Name="ChunkDuration" Text="{Binding ChunkSeconds}" />
-            <TextBlock Text="Your name in transcripts (Me)" /><TextBox Name="MeDisplayName" Text="{Binding MeDisplayName}" />
+            <TextBlock Text="Chunk duration (1–340 seconds)" /><TextBox Name="ChunkDuration" Tag="ChunkSeconds" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding ChunkSeconds}" />
+            <TextBlock Text="Your name in transcripts (Me)" /><TextBox Name="MeDisplayName" Tag="MeDisplayName" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown" Text="{Binding MeDisplayName}" />
             <TextBlock Text="Changes how Me appears in new transcripts; API speaker labels remain Me/Them/Unknown." Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
@@ -184,14 +182,13 @@
                 </StackPanel>
                 <TextBlock Text="{Binding ReminderEditor.Error}" TextWrapping="Wrap" />
                 <WrapPanel>
-                  <Button Content="Save reminder" Click="SaveReminderClick" Margin="0,0,8,0" />
+                  <Button Name="SaveReminder" Content="Save reminder" Click="SaveReminderClick" Margin="0,0,8,0" />
                   <Button Content="Cancel" Click="CancelReminderClick" />
                 </WrapPanel>
               </StackPanel>
             </Border>
             <TextBlock Text="MeetTape must be running for reminders to appear. Exit from the tray stops reminders."
                        Classes="muted" TextWrapping="Wrap" />
-            <TextBlock Text="Use Save settings to apply reminder changes." Classes="muted" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -251,6 +248,8 @@
                 <TextBox Name="TranscriptionPromptEditor" Text="{Binding TranscriptionPromptText}" AcceptsReturn="True" TextWrapping="Wrap"
                          Height="240" VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" />
                 </StackPanel>
+                <Button Name="ApplyTranscription" Content="Apply transcription settings" Classes="Primary"
+                        IsEnabled="{Binding CanSave}" Click="ApplyTranscriptionClick" HorizontalAlignment="Left" />
               </StackPanel>
             </ScrollViewer>
           </TabItem>
@@ -277,6 +276,8 @@
                 <TextBlock Text="Prompt contents — saved only when edited" />
                 <TextBox Name="SummaryPromptEditor" Text="{Binding SummaryPromptText}" AcceptsReturn="True" TextWrapping="Wrap"
                          Height="240" VerticalContentAlignment="Top" ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                <Button Name="ApplySummary" Content="Apply summary settings" Classes="Primary"
+                        IsEnabled="{Binding CanSave}" Click="ApplySummaryClick" HorizontalAlignment="Left" />
               </StackPanel>
             </ScrollViewer>
           </TabItem>
@@ -287,12 +288,12 @@
           <StackPanel Name="AboutPanel" x:DataType="local:MainViewModel" Spacing="12" Margin="4,12,8,8">
             <TextBlock Text="MeetTape" FontSize="22" FontWeight="SemiBold" />
             <TextBlock Name="CurrentVersion" Text="{Binding CurrentVersion, StringFormat='Current version: {0}'}" />
-            <TextBlock Name="AvailableVersion" Text="{Binding AvailableVersion, StringFormat='Available version: {0}'}" />
-            <TextBlock Name="UpdateStatus" Text="{Binding UpdateStatus}" TextWrapping="Wrap" />
+            <TextBlock Name="AvailableVersion" IsVisible="False" />
+            <TextBlock Name="UpdateStatus" TextWrapping="Wrap" />
             <WrapPanel>
-              <Button Name="UpdateButton" Classes="Primary" Content="Update" IsEnabled="{Binding CanApplyUpdate}" Click="UpdateClick" Margin="0,0,12,8" />
+              <Button Name="UpdateButton" Classes="Primary" Content="Update" IsEnabled="{Binding CanApplyUpdate}" IsVisible="False" Click="UpdateClick" Margin="0,0,12,8" />
             </WrapPanel>
-            <TextBlock Text="MeetTape checks automatically at launch and every 5 minutes. Installing an update requires confirmation, stopped recording and saved settings."
+            <TextBlock Text="MeetTape checks automatically at launch and every 5 minutes. Installing an update requires confirmation, stopped recording and no pending settings edits."
                        Classes="muted" TextWrapping="Wrap" />
             <TextBlock Text="{Binding InfoText}" IsVisible="{Binding IsUpdating}" TextWrapping="Wrap" />
             <ProgressBar Name="UpdateProgress" Value="{Binding UpdateProgress}" IsVisible="{Binding IsUpdating}" Height="6" />
@@ -300,15 +301,20 @@
           </StackPanel>
         </ScrollViewer>
       </TabItem>
+      <TabItem Name="DiagnosticsTab" Header="Diagnostics">
+        <ScrollViewer>
+          <StackPanel Spacing="8" Margin="4,12,8,8">
+            <TextBlock Text="Configuration file" FontWeight="SemiBold" />
+            <SelectableTextBlock Text="{Binding ConfigurationPath}" TextWrapping="Wrap" />
+            <Button Name="OpenLogsFolder" Content="Open logs folder" Click="OpenLogsFolderClick" HorizontalAlignment="Left" />
+            <TextBlock Name="LogsFolderError" IsVisible="False" TextWrapping="Wrap" />
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
     </TabControl>
     <StackPanel Grid.Row="2" Spacing="12" Margin="24,16,24,18">
       <TextBlock Name="SettingsMessage" Text="{Binding Message}" TextWrapping="Wrap" />
-      <TextBlock Name="LogsFolderError" IsVisible="False" TextWrapping="Wrap" />
-      <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-        <Button Name="OpenLogsFolder" Content="Open logs folder" Click="OpenLogsFolderClick" />
-        <Button Name="CloseSettings" Classes="Outline" Content="Close" Click="CloseClick" />
-        <Button Name="SaveSettings" Classes="Primary" Content="Save settings" IsEnabled="{Binding CanSave}" Click="SaveClick" />
-      </StackPanel>
+      <Button Name="CloseSettings" Classes="Outline" Content="Close" Click="CloseClick" HorizontalAlignment="Right" />
     </StackPanel>
   </Grid>
 </Window>

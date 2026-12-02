@@ -101,7 +101,7 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task GeneralPickersStageBothPathsWithoutChangingCanceledSelectionsOrExistingSettings()
+    public async Task GeneralPickersPersistValidChoicesAndKeepSavedPathsAfterCancelOrInvalidInput()
     {
         var config = JsonNode.Parse(File.ReadAllText(ConfigPath))!;
         string originalMeetings = Path.Combine(root, "existing meetings");
@@ -112,47 +112,142 @@ public sealed class SettingsTests : IDisposable
         var model = Model();
         var window = new SettingsWindow { DataContext = model, Width = 520, Height = 480 };
         window.Show();
-        var section = window.FindControl<TabControl>("SettingsSections")!;
-        Assert.Same(window.FindControl<TabItem>("GeneralTab"), section.SelectedItem);
+        Assert.Null(window.FindControl<Button>("SaveSettings"));
         var meetings = window.FindControl<TextBox>("MeetingsFolder")!;
         var ffmpeg = window.FindControl<TextBox>("FfmpegExecutable")!;
         Assert.Equal(originalMeetings, meetings.Text);
         Assert.Equal("custom-ffmpeg", ffmpeg.Text);
-        Assert.False(model.HasUnsavedChanges);
-
-        var pickerCalls = new List<bool>();
         string? chosen = null;
-        window.ChoosePath = folder => { pickerCalls.Add(folder); return Task.FromResult(chosen); };
+        window.ChoosePath = _ => Task.FromResult(chosen);
         void Click(string name) => window.FindControl<Button>(name)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        async Task Idle()
+        {
+            for (int i = 0; i < 100 && model.IsBusy; i++) await Task.Delay(10);
+            Assert.False(model.IsBusy);
+        }
+
         string original = File.ReadAllText(ConfigPath);
         Click("BrowseFfmpeg");
         Click("BrowseMeetingsFolder");
-        Assert.False(model.HasUnsavedChanges);
+        Assert.Equal(original, File.ReadAllText(ConfigPath));
 
-        string newFfmpeg = Path.Combine(root, "bin", "ffmpeg.exe");
+        string newFfmpeg = Path.Combine(root, "ffmpeg.exe");
         string newMeetings = Path.Combine(root, "new meetings");
+        File.WriteAllText(newFfmpeg, "");
+        Directory.CreateDirectory(newMeetings);
         chosen = newFfmpeg;
         Click("BrowseFfmpeg");
+        await Idle();
         chosen = newMeetings;
         Click("BrowseMeetingsFolder");
-        Assert.Equal(newFfmpeg, ffmpeg.Text);
-        Assert.Equal(newMeetings, meetings.Text);
-        Assert.Equal(newFfmpeg, model.FfmpegPath);
-        Assert.Equal(newMeetings, model.MeetingsRoot);
-        Assert.Equal(new[] { false, true, false, true }, pickerCalls);
-
-        window.FindControl<CheckBox>("RunAtStartup")!.IsChecked = true;
-        window.FindControl<CheckBox>("MicrophoneOffer")!.IsChecked = true;
-        Assert.True(model.HasUnsavedChanges);
-        Assert.Equal(original, File.ReadAllText(ConfigPath));
-        await model.SaveAsync();
-        Assert.True(model.Saved, model.Message);
+        await Idle();
         var reopened = Model();
         Assert.Equal(newMeetings, reopened.MeetingsRoot);
         Assert.Equal(newFfmpeg, reopened.FfmpegPath);
-        Assert.True(reopened.ReminderEditor.RunAtWindowsStartup);
-        Assert.True(reopened.OfferRecordingOnMicrophoneUse);
+
+        var startup = window.FindControl<CheckBox>("RunAtStartup")!;
+        startup.IsChecked = true;
+        startup.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Idle();
+        var offer = window.FindControl<CheckBox>("MicrophoneOffer")!;
+        offer.IsChecked = true;
+        offer.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Idle();
+        Assert.True(Model().ReminderEditor.RunAtWindowsStartup);
+        Assert.True(Model().OfferRecordingOnMicrophoneUse);
+        Assert.False(model.HasUnsavedChanges);
+
+        meetings.Text = Path.Combine(root, "does not exist");
+        await window.SaveFieldAsync(meetings);
+        Assert.Contains("does not exist", model.Message);
+        Assert.Equal(newMeetings, Model().MeetingsRoot);
+        window.ConfirmDiscard = () => Task.FromResult(true);
         window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task AutosavesAndReminderDoNotWriteAnUnappliedApiDraft()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model };
+        window.Show();
+        var existing = ConfigurationLoader.Load(ConfigPath).Settings;
+        model.TranscriptionEndpoint = "unfinished endpoint";
+        model.SummaryModel = "summary-draft";
+        model.NewTranscriptionKey = "pending-key-not-for-config";
+
+        model.LibraryPreviewLines = 5;
+        await model.SaveSettingAsync(SettingsViewModel.Setting.LibraryPreviewLines);
+        Assert.True(model.Saved, model.Message);
+        var saved = ConfigurationLoader.Load(ConfigPath).Settings;
+        Assert.Equal(5, saved.LibraryPreviewLines);
+        Assert.Equal(existing.Transcription.Endpoint, saved.Transcription.Endpoint);
+        Assert.Equal(existing.Summary.Model, saved.Summary.Model);
+
+        window.FindControl<TabControl>("SettingsSections")!.SelectedItem = window.FindControl<TabItem>("RemindersTab");
+        model.ReminderEditor.Add();
+        model.ReminderEditor.MeetingName = "Weekly meeting";
+        window.FindControl<Button>("SaveReminder")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 100 && model.IsBusy; i++) await Task.Delay(10);
+        Assert.True(model.Saved, model.Message);
+        Assert.False(model.ReminderEditor.IsEditing);
+        Assert.Equal("Weekly meeting", Assert.Single(ConfigurationLoader.Load(ConfigPath).Settings.Reminders.Items).MeetingName);
+        Assert.True(model.HasUnsavedChanges);
+
+        string before = File.ReadAllText(ConfigPath);
+        await model.ApplyTranscriptionAsync();
+        Assert.False(model.Saved);
+        Assert.Equal(before, File.ReadAllText(ConfigPath));
+        await model.ApplySummaryAsync();
+        Assert.True(model.Saved, model.Message);
+        Assert.Equal("summary-draft", ConfigurationLoader.Load(ConfigPath).Settings.Summary.Model);
+        Assert.Equal(existing.Transcription.Endpoint, ConfigurationLoader.Load(ConfigPath).Settings.Transcription.Endpoint);
+        Assert.Equal("pending-key-not-for-config", model.NewTranscriptionKey);
+        Assert.DoesNotContain("pending-key-not-for-config", File.ReadAllText(ConfigPath));
+        window.ConfirmDiscard = () => Task.FromResult(true);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task ApiKeyFailureRetainsPreviousConfigurationAndAllowsRetry()
+    {
+        bool fail = true;
+        int applies = 0;
+        var model = new SettingsViewModel(ConfigPath, [], (_, _, _) =>
+        {
+            if (fail) throw new UnauthorizedAccessException("fixture-secret");
+        }, _ => { applies++; return Task.CompletedTask; });
+        var before = File.ReadAllText(ConfigPath);
+        model.TranscriptionModel = "new-model";
+        model.NewTranscriptionKey = "fixture-secret";
+        await model.ApplyTranscriptionAsync();
+        Assert.False(model.Saved);
+        Assert.Equal(before, File.ReadAllText(ConfigPath));
+        Assert.DoesNotContain("fixture-secret", model.Message);
+        Assert.True(model.HasUnsavedChanges);
+        Assert.Equal(0, applies);
+        fail = false;
+        await model.ApplyTranscriptionAsync();
+        Assert.True(model.Saved, model.Message);
+        Assert.Equal("new-model", ConfigurationLoader.Load(ConfigPath).Settings.Transcription.Model);
+        Assert.Empty(model.NewTranscriptionKey);
+        Assert.Equal(1, applies);
+    }
+
+    [AvaloniaFact]
+    public async Task ReminderFailedPersistenceKeepsEditorAndDraftAvailable()
+    {
+        var model = Model();
+        model.ReminderEditor.Add();
+        model.ReminderEditor.MeetingName = "Retry reminder";
+        string before = File.ReadAllText(ConfigPath);
+        File.WriteAllText(ConfigPath, before + Environment.NewLine);
+        await model.PersistReminderChangeAsync(model.ReminderEditor.Commit);
+        Assert.False(model.Saved);
+        Assert.True(model.ReminderEditor.IsEditing);
+        Assert.Equal("Retry reminder", model.ReminderEditor.MeetingName);
+        Assert.Empty(model.ReminderEditor.Items);
+        Assert.Empty(ConfigurationLoader.Load(ConfigPath).Settings.Reminders.Items);
     }
 
     [AvaloniaTheory]
@@ -223,9 +318,10 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal(RecordingHotkey.DefaultShortcut, model.RecordingHotkey);
         var settings = new SettingsWindow { DataContext = model }; settings.Show();
         var main = new MainWindow { DataContext = keys.Model }; main.Show();
-        settings.FindControl<TextBox>("RecordingHotkey")!.Text = "ctrl + alt + F10";
+        var field = settings.FindControl<TextBox>("RecordingHotkey")!;
+        field.Text = "ctrl + alt + F10";
         Assert.True(model.HasUnsavedChanges);
-        await model.SaveAsync();
+        await settings.SaveFieldAsync(field);
         Assert.True(model.Saved); Assert.False(model.HasUnsavedChanges);
         Assert.Equal("Ctrl+Alt+F10", keys.Model.RecordingShortcut);
         Assert.Equal("Ctrl+Alt+F10 · Start / Stop", main.FindControl<TextBlock>("RecordingShortcut")!.Text);
@@ -244,8 +340,7 @@ public sealed class SettingsTests : IDisposable
         Assert.Equal("Windows Default", Assert.IsType<MicrophoneModeChoice>(combo.SelectedItem).Label);
         Assert.False(model.HasUnsavedChanges);
         combo.SelectedIndex = 1;
-        Assert.True(model.HasUnsavedChanges);
-        await model.SaveAsync();
+        for (int i = 0; i < 100 && model.IsBusy; i++) await Task.Delay(10);
         Assert.True(model.Saved);
         Assert.False(model.HasUnsavedChanges);
         Assert.Equal(MicrophoneCaptureMode.WindowsCommunications, ConfigurationLoader.Load(ConfigPath).Settings.Capture.MicrophoneMode);
@@ -326,7 +421,7 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task ApplicationPickerKeepsUnknownSelectionsAndStagesOnlyConfirmedChoices()
+    public async Task ApplicationPickerKeepsUnknownSelectionsAndSavesOnlyConfirmedChoices()
     {
         var model = Model();
         var window = new SettingsWindow { DataContext = model }; window.Show();
@@ -347,8 +442,6 @@ public sealed class SettingsTests : IDisposable
         window.PickMicrophoneApplications = choices => Task.FromResult<string[]?>(["ms-teams.exe", "Custom.exe"]);
         await window.ChooseMicrophoneApplicationsAsync();
         Assert.Equal("ms-teams.exe, Custom.exe", model.MicrophoneApplications);
-        Assert.Empty(ConfigurationLoader.LoadForCapture(ConfigPath).Settings.MicrophoneApplications);
-        await model.SaveAsync();
         Assert.True(model.Saved, model.Message);
         Assert.Equal(new[] { "ms-teams.exe", "Custom.exe" }, ConfigurationLoader.LoadForCapture(ConfigPath).Settings.MicrophoneApplications);
         window.Close();
@@ -670,12 +763,12 @@ public sealed class SettingsTests : IDisposable
         model.LocalLanguage = "ru";
         bool confirmed = false;
         window.ConfirmModeSwitch = () => Task.FromResult(confirmed);
-        window.FindControl<Button>("SaveSettings")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        window.FindControl<Button>("ApplyTranscription")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Task.Delay(10);
         Assert.False(model.Saved);
         Assert.Equal(TranscriptionMode.CloudApi, ConfigurationLoader.Load(ConfigPath).Settings.TranscriptionMode);
         confirmed = true;
-        window.FindControl<Button>("SaveSettings")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        window.FindControl<Button>("ApplyTranscription")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         for (int i = 0; i < 100 && !model.Saved; i++) await Task.Delay(10);
         Assert.True(model.Saved, model.Message);
         var saved = ConfigurationLoader.Load(ConfigPath).Settings;
@@ -840,7 +933,7 @@ public sealed class SettingsTests : IDisposable
         window.ConfirmDiscard = () => { confirmations++; return Task.FromResult(false); };
         window.Show();
         var tabs = window.FindControl<TabControl>("SettingsSections")!;
-        Assert.Equal(6, tabs.ItemCount);
+        Assert.Equal(7, tabs.ItemCount);
         Assert.Same(window.FindControl<TabItem>("GeneralTab"), tabs.SelectedItem);
         window.FindControl<TextBox>("MeetingsFolder")!.Text = "Unsaved folder";
         window.Close();

@@ -140,7 +140,7 @@ public sealed class UpdateTests
             var edited = (SettingsViewModel)settings.DataContext!;
             edited.ChunkSeconds = "90";
             Click(settings, "UpdateButton");
-            Assert.Equal(0, applications); Assert.Contains("Save settings", model.UpdateStatus);
+            Assert.Equal(0, applications); Assert.Contains("Apply or discard", model.UpdateStatus);
             edited.ChunkSeconds = "120";
             controller.Recording = true; await model.RefreshAsync();
             Click(settings, "UpdateButton"); Assert.Equal(0, applications);
@@ -253,6 +253,26 @@ public sealed class UpdateTests
         if (failure is "check" or "download") Assert.True(model.CanRecord);
         else Assert.False(model.CanRecord);
         model.Detach();
+    }
+
+    [AvaloniaFact]
+    public async Task AboutOnlyOffersUpdateWhenNewVersionIsKnown()
+    {
+        var model = new MainViewModel(new Controller());
+        var updates = new Updates { Available = false };
+        var settings = About(model, updates, () => Task.CompletedTask, out var root);
+        try
+        {
+            await model.CheckUpdatesAsync(updates);
+            Assert.Equal("You’re up to date", settings.FindControl<TextBlock>("UpdateStatus")!.Text);
+            Assert.False(settings.FindControl<TextBlock>("AvailableVersion")!.IsVisible);
+            Assert.False(settings.FindControl<Button>("UpdateButton")!.IsVisible);
+            updates.Available = true;
+            await model.CheckUpdatesAsync(updates);
+            Assert.True(settings.FindControl<Button>("UpdateButton")!.IsVisible);
+            Assert.Contains("1.0.1", settings.FindControl<TextBlock>("AvailableVersion")!.Text);
+        }
+        finally { settings.Close(); model.Detach(); Directory.Delete(root, true); }
     }
 
     [AvaloniaFact]

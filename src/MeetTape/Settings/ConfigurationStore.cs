@@ -9,7 +9,7 @@ internal static class ConfigurationStore
     internal static string? Save(string path, string originalText, string updatedText,
         IReadOnlyDictionary<string, string> keysToSave,
         Action<string, string, EnvironmentVariableTarget>? setKey = null,
-        IReadOnlyList<PromptDocument>? promptEdits = null)
+        IReadOnlyList<PromptDocument>? promptEdits = null, bool rollbackConfigurationOnKeyFailure = false)
     {
         setKey ??= (name, value, target) => Environment.SetEnvironmentVariable(name, value, target);
         foreach (string key in keysToSave.Values) AppDiagnostics.ProtectSecret(key);
@@ -87,6 +87,16 @@ internal static class ConfigurationStore
                     or System.Security.SecurityException or NotSupportedException)
                 {
                     AppDiagnostics.Error("settings", "Save key environment", ex);
+                    if (rollbackConfigurationOnKeyFailure)
+                    {
+                        try
+                        {
+                            if (changed) SaveAtomically(path, originalText);
+                            return "Cannot save API key in the Windows user environment. Previous configuration retained.";
+                        }
+                        catch (Exception rollbackError) when (rollbackError is IOException or UnauthorizedAccessException)
+                        { AppDiagnostics.Error("settings", "Restore previous configuration", rollbackError); }
+                    }
                     return "Cannot save API key in the Windows user environment. Configuration settings may have been saved.";
                 }
             }
