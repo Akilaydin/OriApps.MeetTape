@@ -95,6 +95,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool HasTagFilters => tagFilters.Count > 0;
     public string ActiveTagFilters => string.Join(", ", tagFilters);
     public IReadOnlyList<string> KnownTags { get; private set; } = [];
+    internal IReadOnlyList<string> RecentTags { get; private set; } = [];
     private int statusFilter;
     public IReadOnlyList<string> StatusFilters { get; } =
         ["All statuses", "Unprocessed", "Processing", "Paused", "Failed", "Completed", "Canceled"];
@@ -194,11 +195,17 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     internal SessionRow? CurrentMeeting(SessionRow row) => allSessions.FirstOrDefault(item => SameMeeting(item, row));
 
-    internal async Task SaveMeetingLibraryAsync(SessionRow row, string? title, string[] tags)
+    internal Task SaveMeetingTitleAsync(SessionRow row, string? title) => SaveLibraryAsync(row,
+        (path, id) => MeetingLibraryMetadata.SaveTitle(path, id, title));
+
+    internal Task SaveMeetingTagsAsync(SessionRow row, string[] tags) => SaveLibraryAsync(row,
+        (path, id) => MeetingLibraryMetadata.SaveTags(path, id, tags));
+
+    private async Task SaveLibraryAsync(SessionRow row, Action<string, Guid> save)
     {
         if (!row.CanEditLibrary || row.Id is not { } id || shutdownStarted)
             throw new InvalidOperationException("The selected meeting cannot be changed.");
-        await Task.Run(() => MeetingLibraryMetadata.Save(row.Directory, id, title, tags));
+        await Task.Run(() => save(row.Directory, id));
         await RefreshAsync();
     }
     public ObservableCollection<SessionRow> Sessions { get; } = [];
@@ -322,7 +329,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
         : "Background processing reported warnings. Open the affected meeting's Details.";
     public bool IsPreparing => snapshot.Preparing;
     public string ErrorText { get; private set; } = "";
-    public string InfoText { get; private set; } = "Close hides the window. Use tray Exit to stop MeetTape.";
+    private IDisposable? infoDismissal;
+    private int infoVersion;
+    internal Func<Action, IDisposable> ScheduleInfoDismissal { get; init; } =
+        action => DispatcherTimer.RunOnce(action, TimeSpan.FromSeconds(3));
+    public string InfoText { get; private set; } = "";
+    public bool HasInfoNotice => InfoText.Length != 0;
     public string SelectedDiagnostic => selected?.Diagnostic ?? "";
     public string SelectedDiagnosticSummary => Brief(SelectedDiagnostic);
     public string SelectedMeetingDetails => selected is null ? "The selected meeting is no longer available." :
@@ -336,6 +348,16 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return first.Length <= 180 ? first : first[..180] + "…";
     }
     public string? NamingDirectory { get; private set; }
+    private string[] namingTags = [];
+    private bool namingTagsChanged;
+    internal IReadOnlyList<string> NamingTags => namingTags;
+
+    internal void UpdateNamingTags(string[] tags)
+    {
+        namingTags = tags;
+        namingTagsChanged = true;
+    }
+
     public bool IsNaming => NamingDirectory is not null;
     public string MeetingTitle { get; set; } = "";
     public bool CanName => IsNaming && !busy && !updating;
@@ -568,7 +590,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         }
         else if (notice.Kind == NoticeKind.Error) ErrorText = notice.Message;
         else if (notice.Kind == NoticeKind.Warning) ErrorText = notice.Message;
-        else InfoText = notice.Message;
+        else SetInfoNotice(notice.Message, autoDismiss: true);
         Changed();
     });
 
@@ -603,8 +625,8 @@ public sealed class MainViewModel : INotifyPropertyChanged
             foreach (var meeting in updated.Sessions)
                 if (meeting.Data is { JobState: JobState.Completed or JobState.Canceled, Error: null } completed) ClearProcessingIssues(completed.Id);
             allSessions = updated.LibraryRows ?? SessionRow.Project(updated, documents);
-            KnownTags = MeetingLibraryMetadata.Normalize(allSessions.SelectMany(row => row.Tags))
-                .Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
+            RecentTags = MeetingLibraryMetadata.Normalize(allSessions.OrderByDescending(row => row.TagRecency).SelectMany(row => row.Tags));
+            KnownTags = RecentTags.Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
             UpdateSessionList();
             if (!SearchingDocuments && activeSearch is null) StartDocumentSearch(debounce: false);
             if (!shutdownStarted && snapshot.AwaitingTitleDirectory is { } awaiting && NamingDirectory is null)
@@ -725,12 +747,28 @@ public sealed class MainViewModel : INotifyPropertyChanged
 
     private void BeginNaming(string directory, string? title)
     {
-        NamingDirectory = directory; MeetingTitle = title ?? ""; Changed();
+        NamingDirectory = directory;
+        MeetingTitle = title ?? "";
+        namingTags = allSessions.FirstOrDefault(row => string.Equals(row.Directory, directory, StringComparison.OrdinalIgnoreCase))?.Tags.ToArray() ?? [];
+        namingTagsChanged = false;
+        Changed();
+    }
+
+    private Task PersistNamingTagsAsync(string directory)
+    {
+        if (!namingTagsChanged) return Task.CompletedTask;
+        var row = allSessions.FirstOrDefault(item => string.Equals(item.Directory, directory, StringComparison.OrdinalIgnoreCase));
+        if (row is not { CanEditLibrary: true, Id: { } id })
+            throw new InvalidOperationException("Cannot save tags for this meeting. Refresh and retry.");
+        string[] tags = namingTags;
+        // Write before Prepare moves the recording folder. Its sidecar moves with the originals.
+        return Task.Run(() => MeetingLibraryMetadata.SaveTags(directory, id, tags));
     }
 
     public Task ContinuePreparationAsync() => ExecuteAsync(async () =>
     {
         if (NamingDirectory is null) return;
+        await PersistNamingTagsAsync(NamingDirectory);
         await controller!.PrepareAsync(NamingDirectory, MeetingTitle);
         NamingDirectory = null;
     });
@@ -740,6 +778,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         if (!CanStartNextRecording) return Task.CompletedTask;
         return ExecuteAsync(async () =>
         {
+            await PersistNamingTagsAsync(NamingDirectory!);
             await controller!.PrepareAsync(NamingDirectory!, MeetingTitle);
             NamingDirectory = null;
             await controller.StartAsync();
@@ -768,7 +807,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         return ExecuteAsync(async () =>
         {
             await controller!.RecoverAsync(session.Directory, id);
-            InfoText = "Recording recovered. Continue with Name / Trim or Resume processing.";
+            SetInfoNotice("Recording recovered. Continue with Name / Trim or Resume processing.", autoDismiss: true);
         });
     }
     public Task SummaryAsync() => CanSummary ? ExecuteAsync(() => controller!.SummaryAsync(selected!.Directory)) : Task.CompletedTask;
@@ -776,6 +815,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
         ? ExecuteAsync(() => controller!.CancelProcessingAsync(selected!.Directory)) : Task.CompletedTask;
     public Task CancelNamedRecordingAsync() => CanCancelNamedRecording ? ExecuteAsync(async () =>
     {
+        await PersistNamingTagsAsync(NamingDirectory!);
         await controller!.CancelProcessingAsync(NamingDirectory!);
         NamingDirectory = null;
     }) : Task.CompletedTask;
@@ -792,7 +832,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             await controller!.DeleteRecordingAsync(recording.Directory, id);
             selected = null;
             ClearProcessingIssues(id);
-            InfoText = "Recording moved to Windows Recycle Bin.";
+            SetInfoNotice("Recording moved to Windows Recycle Bin.", autoDismiss: true);
         });
     }
 
@@ -867,10 +907,11 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         if (!CanUpdate) { SetError("Stop recording and finish the current operation before updating MeetTape."); return false; }
         updating = true; UpdateProgress = 0; ErrorText = ""; Changed();
+        int? operationNotice = null;
         try
         {
             if (!updates.IsInstalled) { SetInfo("Updates require an installed MeetTape build. Download Setup from GitHub Releases."); return false; }
-            SetInfo("Checking for updates…");
+            operationNotice = SetInfoNotice("Checking for updates…", autoDismiss: false); Changed();
             AppDiagnostics.Info("updater", "Checking for updates");
             var update = await CheckFeedAsync(updates);
             if (update is null)
@@ -880,7 +921,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
             }
             if (!await confirm(updates.CurrentVersion, update.TargetFullRelease.Version.ToString()))
             { SetInfo("Update declined. Current version retained."); return false; }
-            SetInfo("Downloading update…");
+            operationNotice = SetInfoNotice("Downloading update…", autoDismiss: false); Changed();
             AppDiagnostics.Info("updater", "Downloading approved update");
             await updates.DownloadAsync(update, value => Dispatcher.UIThread.Post(() =>
             { UpdateProgress = value; Changed(); }));
@@ -898,7 +939,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
                 "Update failed. Check GitHub connectivity and disk space, then retry. Current version and saved data retained."));
             return false;
         }
-        finally { updating = false; Changed(); }
+        finally
+        {
+            updating = false;
+            if (operationNotice == infoVersion) SetInfoNotice("", autoDismiss: false);
+            Changed();
+        }
     }
 
     public Task<bool> ShutdownAsync()
@@ -911,7 +957,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         if (busy && (!importing || shutdownStarted)) { SetError("Wait for the current operation before exiting."); return false; }
         shutdownStarted = true;
-        busy = true; InfoText = "Closing: finalizing audio and saving processing checkpoints…"; Changed();
+        busy = true; SetInfoNotice("Closing: finalizing audio and saving processing checkpoints…", autoDismiss: false); Changed();
         try { if (controller is not null) await controller.ShutdownAsync(); return true; }
         catch (Exception error)
         {
@@ -919,13 +965,35 @@ public sealed class MainViewModel : INotifyPropertyChanged
             SetError(AppDiagnostics.UserMessage(error, "Shutdown could not finish. Audio finalization was attempted; check FFmpeg and restart after this process exits."));
             return false;
         }
-        finally { busy = false; Changed(); }
+        finally { busy = false; SetInfoNotice("", autoDismiss: false); Changed(); }
     }
 
     public void SetError(string message) { ErrorText = message; Changed(); }
-    public void SetInfo(string message) { InfoText = message; Changed(); }
+    public void SetInfo(string message)
+    {
+        SetInfoNotice(message, autoDismiss: true);
+        Changed();
+    }
+
+    private int SetInfoNotice(string message, bool autoDismiss)
+    {
+        infoDismissal?.Dispose();
+        infoDismissal = null;
+        int version = ++infoVersion;
+        InfoText = message;
+        if (autoDismiss && HasInfoNotice)
+            infoDismissal = ScheduleInfoDismissal(() =>
+            {
+                if (version != infoVersion) return;
+                infoDismissal = null;
+                InfoText = "";
+                Changed();
+            });
+        return version;
+    }
     public void Detach()
     {
+        SetInfoNotice("", autoDismiss: false);
         activeSearch?.Cancel();
         activeSearch = null;
         if (controller is not null)
@@ -966,6 +1034,7 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
     public string SummaryPreview { get; init; } = "Summary required";
     public string? SearchMatch { get; init; }
     public string LibraryPreview => SearchMatch ?? SummaryPreview;
+    internal DateTimeOffset? TagRecency { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
     internal string? CustomTitle { get; init; }
     public bool CanEditLibrary { get; init; }
@@ -1051,6 +1120,7 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
         {
             SummaryPreview = hasSummary ? documents.Preview(session.Directory) : activeStage == "summary" ? "Generating summary…" : "Summary required",
             Tags = library.Tags.Length == 0 ? Array.Empty<string>() : library.Tags,
+            TagRecency = library.TagsEditedAtUtc ?? data?.StartedAtUtc,
             CustomTitle = library.Title,
             CanEditLibrary = canEdit,
             StatusGroup = statusGroup,

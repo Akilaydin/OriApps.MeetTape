@@ -293,6 +293,92 @@ public sealed class WindowTests
         window.Close();
     }
 
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamingCommitsPendingTagsForRecordingAndImport(bool imported)
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var session = Assert.Single(fake.Snapshot.Sessions);
+        SessionStore.Save(session.Directory, session.Data!);
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            await model.RefreshAsync();
+            if (imported) await model.ImportMediaAsync("selected.mp4");
+            else { await model.ToggleAsync(); await model.ToggleAsync(); }
+            Assert.True(model.IsNaming);
+            var editor = window.FindControl<MeetingTagEditor>("NamingTagEditor")!;
+            var input = editor.FindControl<TextBox>("TagInput")!;
+            input.Text = new string('x', 61);
+            Click(window, "ContinuePreparation");
+            Assert.True(editor.FindControl<TextBlock>("TagError")!.IsVisible);
+            Assert.Equal(0, fake.Prepares);
+            input.Text = "Project";
+            Click(window, "ContinuePreparation");
+            await WaitFor(() => !model.IsNaming && !model.IsBusy);
+            Assert.Equal(1, fake.Prepares);
+            Assert.Equal("Project", Assert.Single(MeetingLibraryMetadata.Read(session.Directory).Tags));
+        }
+        finally { Close(window, model); }
+    }
+
+    [AvaloniaFact]
+    public async Task DetailsSavesTagsWithoutSavingTitleAndEscapeClosesFromTagInput()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var first = Assert.Single(fake.Snapshot.Sessions);
+        var second = first with { Directory = Path.Combine(fixture.Root, "second"),
+            Data = first.Data! with { Id = Guid.NewGuid(), Title = "Second", StartedAtUtc = first.Data!.StartedAtUtc.AddMinutes(-1) } };
+        Directory.CreateDirectory(second.Directory);
+        SessionStore.Save(first.Directory, first.Data!);
+        SessionStore.Save(second.Directory, second.Data!);
+        MeetingLibraryMetadata.SaveTags(second.Directory, second.Data!.Id, ["Work", "Planning"]);
+        fake.Snapshot = fake.Snapshot with { Sessions = [first, second] };
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            await model.RefreshAsync();
+            window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
+            Click(window, "RenameMeeting");
+            var details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
+            var editor = details.FindControl<MeetingTagEditor>("DetailsTagEditor")!;
+            details.FindControl<TextBox>("TitleEditor")!.Text = "Unsaved rename";
+            var input = editor.FindControl<TextBox>("TagInput")!;
+            Assert.True(input.Focus());
+            var suggestions = editor.FindControl<WrapPanel>("SuggestionChips")!;
+            Assert.Contains(suggestions.Children.OfType<Button>(), b => Equals(b.Content, "Planning"));
+            details.KeyTextInput("wo");
+            await WaitFor(() => suggestions.Children.Count == 1);
+            Assert.Equal("Work", Assert.IsType<Button>(Assert.Single(suggestions.Children)).Content);
+            Assert.IsType<Button>(Assert.Single(suggestions.Children)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => !editor.IsBusy && model.Sessions[0].Tags.Contains("Work"));
+            input.Text = "Unconfirmed";
+            input.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Assert.Empty(window.OwnedWindows);
+            Assert.Equal("Work", Assert.Single(MeetingLibraryMetadata.Read(first.Directory).Tags));
+            Assert.Null(MeetingLibraryMetadata.Read(first.Directory).Title);
+
+            window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
+            Click(window, "RenameMeeting");
+            details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
+            editor = details.FindControl<MeetingTagEditor>("DetailsTagEditor")!;
+            var chip = Assert.IsType<Button>(Assert.Single(editor.FindControl<WrapPanel>("TagChips")!.Children));
+            chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitFor(() => !editor.IsBusy && model.Sessions[0].Tags.Count == 0);
+            details.FindControl<TextBox>("TitleEditor")!.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Assert.Empty(window.OwnedWindows);
+            Assert.Empty(MeetingLibraryMetadata.Read(first.Directory).Tags);
+        }
+        finally { foreach (var dlg in window.OwnedWindows.ToArray()) dlg.Close(); Close(window, model); }
+    }
+
     [AvaloniaFact]
     public async Task LibraryEditsStayWithTheOriginalFolderAndSearchRespectsScope()
     {
@@ -323,9 +409,8 @@ public sealed class WindowTests
         var details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
         Assert.Equal(window.ActualThemeVariant, details.ActualThemeVariant);
         details.FindControl<TextBox>("TitleEditor")!.Text = "Renamed discussion";
-        details.FindControl<AutoCompleteBox>("TagEditor")!.Text = "Work";
-        var add = details.GetLogicalDescendants().OfType<Button>().Single(button => Equals(button.Content, "Add tag"));
-        add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        details.FindControl<MeetingTagEditor>("DetailsTagEditor")!.FindControl<TextBox>("TagInput")!.Text = "Work";
+        // Save name also commits a valid pending tag without Add tag.
         Click(details, "SaveLibrary");
         await WaitFor(() => window.OwnedWindows.Count() == 0);
         Assert.Equal("Renamed discussion", Assert.Single(model.Sessions).Title);

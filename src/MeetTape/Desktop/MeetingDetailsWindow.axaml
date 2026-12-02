@@ -1,6 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shad="clr-namespace:ShadUI;assembly=ShadUI"
+        xmlns:local="using:OriApps.MeetTape.Desktop"
         x:Class="OriApps.MeetTape.Desktop.MeetingDetailsWindow"
         Title="Meeting details" Width="640" Height="590" MinWidth="440" MinHeight="385"
         WindowStartupLocation="CenterOwner" Background="{DynamicResource WindowBackgroundColor}" FontFamily="Segoe UI">
@@ -36,12 +37,7 @@
           <StackPanel Spacing="8">
             <TextBlock Text="Library" FontSize="16" FontWeight="SemiBold" />
             <TextBox Name="TitleEditor" PlaceholderText="Meeting name" MaxLength="200" AutomationProperties.Name="Meeting name" />
-            <WrapPanel Name="TagChips" />
-            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-              <AutoCompleteBox Name="TagEditor" PlaceholderText="Add a tag" AutomationProperties.Name="Add a tag"
-                               MinimumPrefixLength="1" FilterMode="Contains" />
-              <Button Grid.Column="1" Content="Add tag" Classes="Outline" Click="AddTagClick" />
-            </Grid>
+            <local:MeetingTagEditor Name="DetailsTagEditor" />
             <TextBlock Name="EditError" Foreground="{DynamicResource DestructiveColor}" TextWrapping="Wrap" IsVisible="False" />
           </StackPanel>
         </Border>
@@ -59,7 +55,7 @@
       <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
         <Button Name="CopyMeetingDetails" Content="Copy details" Classes="Outline" Click="CopyClick" />
         <Button Grid.Column="1" Content="Close" Classes="Outline" Click="CloseClick" />
-        <Button Grid.Column="2" Name="SaveLibrary" Content="Save changes" Classes="Primary" Click="SaveClick" />
+        <Button Grid.Column="2" Name="SaveLibrary" Content="Save name" Classes="Primary" Click="SaveClick" />
       </Grid>
     </Border>
   </Grid>
