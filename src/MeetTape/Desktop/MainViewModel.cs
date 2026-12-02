@@ -41,6 +41,14 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private SessionRow? selected;
     private SessionRow[] allSessions = [];
     private string searchText = "";
+    public int LibraryPreviewLines { get; private set; } = Configuration.DefaultLibraryPreviewLines;
+
+    internal void SetLibraryPreviewLines(int lines)
+    {
+        if (LibraryPreviewLines == lines) return;
+        LibraryPreviewLines = lines;
+        PropertyChanged?.Invoke(this, new(nameof(LibraryPreviewLines)));
+    }
     private readonly MeetingDocuments documents = new();
     private readonly HashSet<string> tagFilters = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? activeSearch;

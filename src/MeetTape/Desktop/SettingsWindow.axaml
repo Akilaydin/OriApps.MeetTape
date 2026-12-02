@@ -69,6 +69,12 @@
               <Button Grid.Column="1" Name="BrowseMeetingsFolder" Classes="Outline" Content="Browse…"
                       AutomationProperties.Name="Choose meetings folder" Click="BrowseMeetingsFolderClick" />
             </Grid>
+            <TextBlock Text="Meeting preview lines" />
+            <ComboBox Name="LibraryPreviewLines" ItemsSource="{Binding LibraryPreviewLineOptions}"
+                      SelectedItem="{Binding LibraryPreviewLines, Mode=TwoWay}" HorizontalAlignment="Left"
+                      MinWidth="100" AutomationProperties.Name="Meeting preview lines" />
+            <TextBlock Classes="muted" Text="Applies to summaries and search matches in the library. Text that does not fit ends with an ellipsis."
+                       TextWrapping="Wrap" />
             <TextBlock Name="PathPickerError" Foreground="{DynamicResource DestructiveColor}" IsVisible="False" TextWrapping="Wrap" />
           </StackPanel>
         </ScrollViewer>

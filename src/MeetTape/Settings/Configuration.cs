@@ -8,6 +8,9 @@ namespace OriApps.MeetTape.Settings;
 
 public sealed record Configuration
 {
+    public const int DefaultLibraryPreviewLines = 2;
+    public const int MaxLibraryPreviewLines = 6;
+    public int LibraryPreviewLines { get; init; } = DefaultLibraryPreviewLines;
     public required string MeetingsRoot { get; init; }
     public CaptureSettings Capture { get; init; } = new();
     public string RecordingHotkey { get; init; } = RecordingHotkeyBinding.DefaultShortcut;
@@ -181,6 +184,8 @@ public static class ConfigurationLoader
             throw new InvalidDataException("capture.ffmpegPath is required.");
         if (!Enum.IsDefined(settings.Capture.MicrophoneMode))
             throw new InvalidDataException("capture.microphoneMode must be windowsDefault or windowsCommunications.");
+        if (settings.LibraryPreviewLines is < 1 or > Configuration.MaxLibraryPreviewLines)
+            throw new InvalidDataException($"libraryPreviewLines must be between 1 and {Configuration.MaxLibraryPreviewLines}.");
         _ = RecordingHotkey.Parse(settings.RecordingHotkey);
         ValidateApi(settings.Transcription, "transcription");
         ValidateApi(settings.Summary, "summary");

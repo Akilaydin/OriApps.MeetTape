@@ -51,6 +51,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public string MeetingsRoot { get; set; }
     public string FfmpegPath { get; set; }
     public string RecordingHotkey { get; set; }
+    public IReadOnlyList<int> LibraryPreviewLineOptions { get; } = Enumerable.Range(1, Configuration.MaxLibraryPreviewLines).ToArray();
+    public int LibraryPreviewLines { get; set; }
     public bool OfferRecordingOnMicrophoneUse { get; set; }
     public string MicrophoneApplications { get; set; }
     public bool NotifyOnSilence { get; set; }
@@ -126,6 +128,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         ReminderEditor.Edited += Changed;
         var json = JsonNode.Parse(original)!;
         MeetingsRoot = settings.MeetingsRoot;
+        LibraryPreviewLines = settings.LibraryPreviewLines;
         FfmpegPath = json["capture"]?["ffmpegPath"]?.GetValue<string>() ?? "ffmpeg";
         RecordingHotkey = RecordingHotkeyBinding.Parse(settings.RecordingHotkey).Text;
         originalRecordingHotkey = RecordingHotkey;
@@ -163,7 +166,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     }
 
     private string[] Fields() => [Microphone.Id ?? "", Playback.Id ?? "", MicrophoneMode.Value.ToString(), MeetingsRoot, FfmpegPath,
-        Trim.ToString(), Transcribe.ToString(), Summary.ToString(), ChunkSeconds, MeDisplayName, RecordingHotkey,
+        LibraryPreviewLines.ToString(CultureInfo.InvariantCulture), Trim.ToString(), Transcribe.ToString(), Summary.ToString(), ChunkSeconds, MeDisplayName, RecordingHotkey,
         OfferRecordingOnMicrophoneUse.ToString(), MicrophoneApplications, NotifyOnSilence.ToString(), SilenceMinutes,
         MeSilenceThresholdDb, ThemSilenceThresholdDb, NotifyOnMicrophoneRelease.ToString(), MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
         TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable,
@@ -321,6 +324,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                 throw new InvalidDataException("Chunk duration must be a whole number between 1 and 340.");
             var json = JsonNode.Parse(original)!.AsObject();
             json["meetingsRoot"] = MeetingsRoot.Trim();
+            if (json.ContainsKey("libraryPreviewLines") || LibraryPreviewLines != Configuration.DefaultLibraryPreviewLines)
+                json["libraryPreviewLines"] = LibraryPreviewLines;
             json["capture"] ??= new JsonObject();
             json["capture"]!["microphoneDeviceId"] = Microphone.Id;
             json["capture"]!["playbackDeviceId"] = Playback.Id;
