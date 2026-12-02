@@ -218,6 +218,47 @@ public sealed class WindowTests
         Close(window, model);
     }
 
+    [AvaloniaTheory]
+    [InlineData(700, false)]
+    [InlineData(1100, false)]
+    [InlineData(700, true)]
+    public async Task LongLibraryPreviewWrapsWithoutPushingMeetingActionsOffScreen(int width, bool transcriptMatch)
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var directory = fixture.SessionDirectory;
+        File.WriteAllText(Path.Combine(directory, "summary.md"),
+            "# Overview\n" + string.Concat(Enumerable.Repeat("Long description of the meeting and follow-up decisions. ", 20)));
+        File.WriteAllText(Path.Combine(directory, "transcription.md"),
+            "querymatch" + new string('W', 220));
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model, Width = width };
+        window.Show();
+        try
+        {
+            await model.RefreshAsync();
+            if (transcriptMatch)
+            {
+                model.SearchText = "querymatch";
+                await WaitFor(() => !model.SearchingDocuments);
+                Assert.NotNull(Assert.Single(model.Sessions).SearchMatch);
+            }
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            var list = window.FindControl<ListBox>("SessionList")!;
+            var row = Assert.IsType<ListBoxItem>(list.ContainerFromIndex(0));
+            var overflow = row.GetVisualDescendants().OfType<Button>().Single(button => button.Name == "SessionActions");
+            var listRight = list.TranslatePoint(new Point(list.Bounds.Width, 0), window)!.Value.X;
+            var overflowRight = overflow.TranslatePoint(new Point(overflow.Bounds.Width, 0), window)!.Value.X;
+            Assert.True(overflowRight <= listRight + 1, $"The actions end at {overflowRight}, outside the list edge at {listRight}.");
+            var preview = row.GetVisualDescendants().OfType<TextBlock>()
+                .Single(text => text.Text == Assert.Single(model.Sessions).LibraryPreview);
+            Assert.Equal(2, preview.TextLayout.TextLines.Count);
+            Assert.True(preview.TextLayout.TextLines[^1].HasCollapsed);
+        }
+        finally { Close(window, model); }
+    }
+
     [AvaloniaFact]
     public async Task LibraryEditsStayWithTheOriginalFolderAndSearchRespectsScope()
     {

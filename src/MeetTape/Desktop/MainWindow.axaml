@@ -274,6 +274,7 @@
               </Grid>
               <ListBox Grid.Row="1" Name="SessionList" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession}"
                        Background="Transparent" BorderThickness="0" Padding="0" MinHeight="140" MaxHeight="400"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                        ContextRequested="SessionContextRequested" DoubleTapped="SessionDoubleTapped">
                 <ListBox.ContextMenu>
                   <ContextMenu Name="SessionMenu">
