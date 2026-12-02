@@ -306,7 +306,8 @@
                           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                      TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
                           <TextBlock Classes="muted" Text="{Binding LibraryPreview}" FontSize="11"
-                                     TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
+                                     TextWrapping="Wrap" MaxLines="{Binding $parent[local:MainWindow].((local:MainViewModel)DataContext).LibraryPreviewLines}"
+                                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
                           <ItemsControl ItemsSource="{Binding Tags}">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>

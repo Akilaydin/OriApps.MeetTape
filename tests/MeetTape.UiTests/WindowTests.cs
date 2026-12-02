@@ -219,10 +219,12 @@ public sealed class WindowTests
     }
 
     [AvaloniaTheory]
-    [InlineData(700, false)]
-    [InlineData(1100, false)]
-    [InlineData(700, true)]
-    public async Task LongLibraryPreviewWrapsWithoutPushingMeetingActionsOffScreen(int width, bool transcriptMatch)
+    [InlineData(700, false, 2)]
+    [InlineData(1100, false, 2)]
+    [InlineData(700, true, 2)]
+    [InlineData(700, false, 1)]
+    [InlineData(700, false, 6)]
+    public async Task LongLibraryPreviewWrapsWithoutPushingMeetingActionsOffScreen(int width, bool transcriptMatch, int lines)
     {
         using var fixture = new Fixture();
         var fake = new FakeController(fixture);
@@ -253,10 +255,42 @@ public sealed class WindowTests
             Assert.True(overflowRight <= listRight + 1, $"The actions end at {overflowRight}, outside the list edge at {listRight}.");
             var preview = row.GetVisualDescendants().OfType<TextBlock>()
                 .Single(text => text.Text == Assert.Single(model.Sessions).LibraryPreview);
-            Assert.Equal(2, preview.TextLayout.TextLines.Count);
+            Assert.Equal(2, preview.MaxLines);
+            model.SetLibraryPreviewLines(lines);
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            Assert.Equal(lines, preview.MaxLines);
+            Assert.Equal(lines, preview.TextLayout.TextLines.Count);
+            overflowRight = overflow.TranslatePoint(new Point(overflow.Bounds.Width, 0), window)!.Value.X;
+            Assert.True(overflowRight <= listRight + 1, "Changing the preview height must not widen the row.");
             Assert.True(preview.TextLayout.TextLines[^1].HasCollapsed);
         }
         finally { Close(window, model); }
+    }
+
+    [AvaloniaFact]
+    public async Task GeneralSettingsSaveMeetingPreviewLineCount()
+    {
+        using var fixture = new Fixture();
+        var library = new MainViewModel();
+        var settings = new SettingsViewModel(fixture.ConfigPath, [], applySettings: updated =>
+        {
+            library.SetLibraryPreviewLines(updated.Settings.LibraryPreviewLines);
+            return Task.CompletedTask;
+        });
+        var window = new SettingsWindow { DataContext = settings };
+        window.Show();
+        var choice = window.FindControl<ComboBox>("LibraryPreviewLines")!;
+        Assert.Equal(2, choice.SelectedItem);
+        choice.SelectedItem = 6;
+        Assert.True(settings.HasUnsavedChanges);
+        Assert.Equal(2, library.LibraryPreviewLines);
+        Click(window, "SaveSettings");
+        await WaitFor(() => settings.CanSave);
+        Assert.True(settings.Saved);
+        Assert.Equal(6, library.LibraryPreviewLines);
+        Assert.Equal(6, ConfigurationLoader.LoadForCapture(fixture.ConfigPath).Settings.LibraryPreviewLines);
+        window.Close();
     }
 
     [AvaloniaFact]
