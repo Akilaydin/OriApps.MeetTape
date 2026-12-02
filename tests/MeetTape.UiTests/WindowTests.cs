@@ -1134,8 +1134,11 @@ public sealed partial class WindowTests
         Assert.Equal("Chunks: 3/8", model.Sessions[0].Progress);
         Assert.True(model.CanOpen);
         window.FindControl<TextBox>("MeetingSearch")!.Text = "Meeting 20";
-        Assert.Single(model.Sessions);
-        Assert.Same(selected, model.SelectedSession);
+        var match = Assert.Single(model.Sessions);
+        Assert.Equal(selected!.Id, match.Id);
+        Assert.Same(match, model.SelectedSession);
+        Assert.Same(match, list.SelectedItem);
+        Assert.Equal("Title: Meeting 20", match.SearchMatch);
         window.FindControl<TextBox>("MeetingSearch")!.Text = "not present";
         Assert.Empty(model.Sessions);
         Assert.Null(list.SelectedItem); Assert.False(model.CanOpen);

@@ -497,7 +497,10 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             var completeHotkey = finishHotkey; finishHotkey = null;
             completeHotkey?.Invoke(result.ConfigurationSaved);
             Saved = error is null;
-            Message = error ?? "Saved.";
+            Message = error ?? (all || Includes(Setting.Microphone) || Includes(Setting.Playback) ||
+                Includes(Setting.MicrophoneMode) || Includes(Setting.MeetingsRoot) || Includes(Setting.FfmpegPath) ||
+                Includes(Setting.Trim) || Includes(Setting.Transcribe) || Includes(Setting.ChunkSeconds)
+                ? "Saved. Capture changes apply to the next recording." : "Saved.");
             if (Saved)
             {
                 if (disableSummary) Summary = false;
