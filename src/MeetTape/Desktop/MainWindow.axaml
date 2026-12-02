@@ -56,7 +56,7 @@
 
   <Grid RowDefinitions="Auto,*,Auto">
     <!-- Global toolbar -->
-    <Border Background="{DynamicResource CardBackgroundColor}" BorderBrush="{DynamicResource BorderColor}"
+    <Border Name="TopToolbar" Background="{DynamicResource CardBackgroundColor}" BorderBrush="{DynamicResource BorderColor}"
             BorderThickness="0,0,0,1" Padding="28,16">
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="14">
         <Border Width="44" Height="44" CornerRadius="12" Background="{DynamicResource GhostColor}" Padding="6">
@@ -68,7 +68,7 @@
             <shad:Badge Classes="Outline" Content="{Binding CurrentVersion, StringFormat='v{0}'}"
                         VerticalAlignment="Center" />
           </StackPanel>
-          <TextBlock Classes="muted" FontSize="11" Text="RECORD  /  TRANSCRIBE  /  REVISIT" />
+          <TextBlock Classes="muted" FontSize="11" Text="RECORD  /  TRANSCRIBE  /  REVISIT" TextTrimming="CharacterEllipsis" />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Border Background="{DynamicResource GhostColor}" CornerRadius="9" Padding="3">
@@ -79,7 +79,9 @@
                       Width="62" Height="32" Padding="8,4" AutomationProperties.Name="Dark theme" />
             </StackPanel>
           </Border>
-          <Button Grid.Column="2" Name="SettingsButton" Content="⚙  Settings" Classes="Outline"
+          <Button Name="ImportMediaButton" Content="Import media" Click="ImportMediaClick" Height="38" Padding="12,8"
+                  Classes="Outline" AutomationProperties.Name="Import audio or video" IsEnabled="{Binding CanImportMedia}" />
+          <Button Name="SettingsButton" Content="⚙  Settings" Classes="Outline"
                   IsEnabled="{Binding CanConfigure}" Click="SettingsClick" Height="38" Padding="16,8" />
         </StackPanel>
       </Grid>
@@ -159,6 +161,7 @@
                 </StackPanel>
                 <TextBox Name="MeetingTitle" Text="{Binding MeetingTitle}" PlaceholderText="Unnamed meeting"
                          MaxLength="200" />
+                <local:MeetingTagEditor Name="NamingTagEditor" IsEnabled="{Binding CanName}" />
                 <WrapPanel>
                   <Button Name="ContinuePreparation" Classes="Primary" Content="Continue" IsEnabled="{Binding CanName}"
                           Click="ContinueClick" Margin="0,0,8,8" />
@@ -255,8 +258,6 @@
                 </Button.Flyout>
               </Button>
               </Grid>
-              <Button Name="ImportMediaButton" Content="Import audio or video" Click="ImportMediaClick"
-                      Classes="Outline" HorizontalAlignment="Right" IsEnabled="{Binding CanImportMedia}" />
             </StackPanel>
           </Grid>
           <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasTagFilters}">
@@ -356,7 +357,8 @@
       </StackPanel>
     </ScrollViewer>
 
-    <Border Grid.Row="2" Background="{DynamicResource CardBackgroundColor}" BorderBrush="{DynamicResource BorderColor}"
+    <Border Name="InfoNotice" Grid.Row="2" IsVisible="{Binding HasInfoNotice}"
+            Background="{DynamicResource CardBackgroundColor}" BorderBrush="{DynamicResource BorderColor}"
             BorderThickness="0,1,0,0" Padding="28,11">
       <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
         <Ellipse Width="7" Height="7" Fill="#36B785" VerticalAlignment="Center" />
