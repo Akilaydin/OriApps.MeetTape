@@ -642,6 +642,7 @@ public sealed class SettingsTests : IDisposable
                 field.PropertyType == typeof(DeviceChoice) ? new DeviceChoice("fixture-device", "Fixture device") :
                 field.PropertyType == typeof(MicrophoneModeChoice) ? model.MicrophoneModes.Single(mode => mode.Value != ((MicrophoneModeChoice)value!).Value) :
                 field.PropertyType == typeof(TranscriptionModeChoice) ? model.TranscriptionModes.First(mode => mode.Value != ((TranscriptionModeChoice)value!).Value) :
+                field.PropertyType == typeof(int) ? ((int)value! == 1 ? 2 : 1) :
                 (string)value! + "fixture-edit";
             field.SetValue(model, changed);
             Assert.True(model.HasUnsavedChanges, field.Name);

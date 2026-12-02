@@ -274,6 +274,7 @@
               </Grid>
               <ListBox Grid.Row="1" Name="SessionList" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession}"
                        Background="Transparent" BorderThickness="0" Padding="0" MinHeight="140" MaxHeight="400"
+                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                        ContextRequested="SessionContextRequested" DoubleTapped="SessionDoubleTapped">
                 <ListBox.ContextMenu>
                   <ContextMenu Name="SessionMenu">
@@ -305,7 +306,8 @@
                           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                      TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
                           <TextBlock Classes="muted" Text="{Binding LibraryPreview}" FontSize="11"
-                                     TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
+                                     TextWrapping="Wrap" MaxLines="{Binding $parent[local:MainWindow].((local:MainViewModel)DataContext).LibraryPreviewLines}"
+                                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
                           <ItemsControl ItemsSource="{Binding Tags}">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>
