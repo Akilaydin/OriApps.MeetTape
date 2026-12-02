@@ -23,7 +23,7 @@ public sealed class ReminderRow(RecordingReminder reminder) : INotifyPropertyCha
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-// Editing is staged in Settings; the disk and scheduler change only on Save settings.
+// The editor stages a reminder until Save reminder; the owning settings view model persists it.
 public sealed class ReminderEditor : INotifyPropertyChanged
 {
     private readonly Func<RecordingReminder, string> nextOccurrence;
@@ -132,9 +132,26 @@ public sealed class ReminderEditor : INotifyPropertyChanged
         Items.Remove(Selected); Selected = null; IsEditing = false; Changed();
     }
 
+    internal Action CaptureUndo()
+    {
+        var items = Items.ToArray();
+        var selected = Selected;
+        var editId = editing;
+        bool wasEditing = IsEditing;
+        return () =>
+        {
+            Items.Clear();
+            foreach (var item in items) Items.Add(item);
+            Selected = selected;
+            editing = editId;
+            IsEditing = wasEditing;
+            Changed();
+        };
+    }
+
     internal ReminderSettings Snapshot() => new() { RunAtWindowsStartup = RunAtWindowsStartup,
         Items = Items.Select(row => row.Reminder).ToList() };
-    internal string Signature => JsonSerializer.Serialize(Snapshot());
+    internal string Signature => JsonSerializer.Serialize(Snapshot().Items);
     internal void RefreshNext() { foreach (var row in Items) row.Next = nextOccurrence(row.Reminder); Changed(); }
     private ReminderRow Row(RecordingReminder reminder) => new(reminder) { Next = nextOccurrence(reminder) };
     private void Changed() { PropertyChanged?.Invoke(this, new(null)); Edited?.Invoke(); }

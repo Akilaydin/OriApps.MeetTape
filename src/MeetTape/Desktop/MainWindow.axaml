@@ -68,7 +68,6 @@
             <shad:Badge Classes="Outline" Content="{Binding CurrentVersion, StringFormat='v{0}'}"
                         VerticalAlignment="Center" />
           </StackPanel>
-          <TextBlock Classes="muted" FontSize="11" Text="RECORD  /  TRANSCRIBE  /  REVISIT" TextTrimming="CharacterEllipsis" />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Border Background="{DynamicResource GhostColor}" CornerRadius="9" Padding="3">
@@ -90,12 +89,6 @@
     <ScrollViewer Grid.Row="1" Name="MainContent" HorizontalScrollBarVisibility="Disabled"
                   VerticalScrollBarVisibility="Auto" Background="{DynamicResource WindowBackgroundColor}">
       <StackPanel Spacing="24" Margin="28,24,28,28">
-        <StackPanel Spacing="6">
-          <TextBlock Classes="eyebrow" Text="YOUR WORKSPACE" />
-          <TextBlock Text="Meetings, under control." FontSize="29" FontWeight="SemiBold" />
-          <TextBlock Classes="muted" FontSize="13" Text="Record both sides of the conversation. Keep every transcript in one place." TextWrapping="Wrap" />
-        </StackPanel>
-
         <!-- Main recorder -->
         <Border Name="RecordingCard" Classes="surface capture" Classes.recording="{Binding IsRecording}" Padding="24">
           <StackPanel Spacing="19">
@@ -215,16 +208,20 @@
             <StackPanel Spacing="4" VerticalAlignment="Center">
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <TextBlock Text="Meeting library" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" />
-                <shad:Badge Classes="Secondary" Content="{Binding Sessions.Count}" VerticalAlignment="Center" />
+                <shad:Badge Classes="Secondary" Content="{Binding LibraryCountLabel}" VerticalAlignment="Center" />
               </StackPanel>
               <TextBlock Classes="muted" Text="Select a recording to open its transcript or manage processing."
-                         FontSize="12" />
+                         FontSize="12" TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Grid.Column="1" Spacing="8" VerticalAlignment="Center">
               <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
                 <TextBox Name="MeetingSearch" Text="{Binding SearchText}" MinWidth="190"
                          PlaceholderText="Search meetings…" />
-                <Button Grid.Column="1" Name="MeetingSearchScopes" Content="Search in" Classes="Outline" AutomationProperties.Name="Search categories">
+                <Button Grid.Column="1" Name="MeetingSearchScopes" Classes="Outline" AutomationProperties.Name="{Binding SearchScopeLabel, StringFormat='Search in: {0}'}">
+                  <StackPanel Orientation="Horizontal" Spacing="6">
+                    <TextBlock Text="{Binding SearchScopeLabel}" MaxWidth="140" TextWrapping="Wrap" ToolTip.Tip="{Binding SearchScopeLabel}" />
+                    <TextBlock Text="▾" />
+                  </StackPanel>
                   <Button.Flyout>
                     <Flyout Placement="Bottom">
                       <StackPanel Spacing="6">
@@ -260,10 +257,17 @@
               </Grid>
             </StackPanel>
           </Grid>
-          <StackPanel Orientation="Horizontal" Spacing="8" IsVisible="{Binding HasTagFilters}">
-            <TextBlock Text="{Binding ActiveTagFilters, StringFormat='Tags: {0}'}" VerticalAlignment="Center" />
-            <Button Content="Clear tags" Classes="Outline" Click="ClearTagsClick" />
-          </StackPanel>
+          <ItemsControl ItemsSource="{Binding LibraryFilterChips}" IsVisible="{Binding HasLibraryFilters}">
+            <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="local:LibraryFilterChip">
+                <Button Classes="Outline" Margin="0,0,6,4" Click="RemoveLibraryFilterClick"
+                        AutomationProperties.Name="{Binding AccessibleName}" ToolTip.Tip="{Binding AccessibleName}">
+                  <TextBlock Text="{Binding Label}" MaxWidth="220" TextTrimming="CharacterEllipsis" />
+                </Button>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
           <Border Classes="surface" ClipToBounds="True">
             <Grid RowDefinitions="Auto,Auto">
               <Grid ColumnDefinitions="3*,1.55*,1*,1.35*,38" ColumnSpacing="10"
@@ -279,24 +283,22 @@
                        ContextRequested="SessionContextRequested" DoubleTapped="SessionDoubleTapped">
                 <ListBox.ContextMenu>
                   <ContextMenu Name="SessionMenu">
-                    <MenuItem Name="OpenSessionFolder" Header="Open folder" IsEnabled="{Binding CanOpen}" Click="FolderClick" />
-                    <MenuItem Name="CopyMeetingPath" Header="Copy path" IsEnabled="{Binding CanOpen}" Click="CopyPathClick" />
-                    <MenuItem Name="RenameMeeting" Header="Rename / edit tags" IsEnabled="{Binding CanEditMeeting}" Click="MeetingDetailsClick" />
-                    <MenuItem Name="OpenTranscript" Header="Transcript" IsEnabled="{Binding CanOpenTranscript}" Click="TranscriptClick" />
-                    <MenuItem Name="OpenSummaryFile" Header="Summary file" IsEnabled="{Binding CanOpenSummary}" Click="SummaryFileClick" />
-                    <MenuItem Name="CopyMenu" Header="Copy" IsEnabled="{Binding CanCopyDocument}">
-                      <MenuItem Name="CopyTranscript" Header="Copy transcript" IsEnabled="{Binding CanOpenTranscript}" Click="CopyTranscriptClick" />
-                      <MenuItem Name="CopySummary" Header="Copy summary" IsEnabled="{Binding CanOpenSummary}" Click="CopySummaryClick" />
+                    <MenuItem Name="OpenSummaryFile" Header="Open summary" IsVisible="{Binding CanOpenSummary}" IsEnabled="{Binding CanOpenSummary}" Click="SummaryFileClick" />
+                    <MenuItem Name="OpenTranscript" Header="Open transcript" IsVisible="{Binding CanOpenTranscript}" IsEnabled="{Binding CanOpenTranscript}" Click="TranscriptClick" />
+                    <MenuItem Name="MeetingDetails" Header="Details" IsEnabled="{Binding CanOpen}" Click="MeetingDetailsClick" />
+                    <MenuItem Name="FilesMenu" Header="Files" IsEnabled="{Binding CanOpen}">
+                      <MenuItem Name="OpenSessionFolder" Header="Open folder" Click="FolderClick" />
+                      <MenuItem Name="CopyMeetingPath" Header="Copy path" Click="CopyPathClick" />
+                      <MenuItem Name="CopyTranscript" Header="Copy transcript" IsVisible="{Binding CanOpenTranscript}" IsEnabled="{Binding CanOpenTranscript}" Click="CopyTranscriptClick" />
+                      <MenuItem Name="CopySummary" Header="Copy summary" IsVisible="{Binding CanOpenSummary}" IsEnabled="{Binding CanOpenSummary}" Click="CopySummaryClick" />
                     </MenuItem>
                     <Separator />
                     <MenuItem Name="PrepareSession" Header="Name / Trim" IsEnabled="{Binding CanPrepare}" Click="PrepareClick" />
-                    <MenuItem Name="RecoverSession" Header="Recover recording" IsEnabled="{Binding CanRecover}" Click="RecoverClick" />
-                    <MenuItem Name="ResumeSession" Header="Resume processing" IsEnabled="{Binding CanResume}" Click="ResumeClick" />
+                    <MenuItem Name="RecoverSession" Header="Recover recording" IsVisible="{Binding CanRecover}" IsEnabled="{Binding CanRecover}" Click="RecoverClick" />
+                    <MenuItem Name="ResumeSession" Header="Resume processing" IsVisible="{Binding CanResume}" IsEnabled="{Binding CanResume}" Click="ResumeClick" />
                     <MenuItem Name="RequestSummary" Header="{Binding SummaryLabel}" IsEnabled="{Binding CanSummary}" Click="SummaryClick" />
                     <MenuItem Name="CancelSessionProcessing" Header="Cancel processing" IsVisible="{Binding HasCancelableSelection}" IsEnabled="{Binding CanCancelProcessing}" Click="CancelProcessingClick" />
                     <MenuItem Name="DeleteRecording" Header="Delete recording" IsEnabled="{Binding CanDeleteRecording}" Click="DeleteRecordingClick" />
-                    <Separator />
-                    <MenuItem Name="MeetingDetails" Header="Details" IsEnabled="{Binding CanOpen}" Click="MeetingDetailsClick" />
                   </ContextMenu>
                 </ListBox.ContextMenu>
                 <ListBox.ItemTemplate>
@@ -306,9 +308,12 @@
                         <StackPanel Margin="16,8,4,8" VerticalAlignment="Center" Spacing="4">
                           <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold"
                                      TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Title}" />
-                          <TextBlock Classes="muted" Text="{Binding LibraryPreview}" FontSize="11"
+                          <TextBlock Classes="muted" Text="{Binding SummaryPreview}" FontSize="11"
+                                     IsVisible="{Binding !SearchMatch}"
                                      TextWrapping="Wrap" MaxLines="{Binding $parent[local:MainWindow].((local:MainViewModel)DataContext).LibraryPreviewLines}"
-                                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding LibraryPreview}" />
+                                     TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding SummaryPreview}" />
+                          <TextBlock Name="SearchExcerpt" Classes="muted" FontSize="11" TextWrapping="Wrap" MaxLines="2"
+                                     TextTrimming="CharacterEllipsis" DataContextChanged="SearchExcerptChanged" />
                           <ItemsControl ItemsSource="{Binding Tags}">
                             <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                             <ItemsControl.ItemTemplate>

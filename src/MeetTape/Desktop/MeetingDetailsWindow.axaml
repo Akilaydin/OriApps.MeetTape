@@ -29,24 +29,41 @@
         <TextBlock Text="MEETING DETAILS" Classes="label" FontSize="11" LetterSpacing="1.1" />
         <TextBlock Name="DetailsTitle" FontSize="23" FontWeight="SemiBold" TextWrapping="Wrap" />
         <TextBlock Name="DetailsOverview" Classes="label" TextWrapping="Wrap" />
+        <WrapPanel Name="DetailsDocuments" Margin="0,6,0,0" IsVisible="False">
+          <Button Name="DetailsOpenSummary" Content="Open summary" Classes="Outline" Margin="0,0,8,4"
+                  IsVisible="False" Click="OpenSummaryClick" />
+          <Button Name="DetailsOpenTranscript" Content="Open transcript" Classes="Outline" Margin="0,0,8,4"
+                  IsVisible="False" Click="OpenTranscriptClick" />
+        </WrapPanel>
       </StackPanel>
     </Border>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel Margin="22,16" Spacing="13">
+        <Border Name="ProcessingAttention" Classes="surface" IsVisible="False">
+          <StackPanel Spacing="8">
+            <TextBlock Name="ProcessingAttentionTitle" FontSize="16" FontWeight="SemiBold" />
+            <TextBlock Name="ProcessingReason" TextWrapping="Wrap" />
+            <Button Name="DetailsProcessingAction" Classes="Outline" Click="ProcessingActionClick"
+                    HorizontalAlignment="Left" IsVisible="False" />
+          </StackPanel>
+        </Border>
+        <TextBlock Name="DetailsActionError" Foreground="{DynamicResource DestructiveColor}" TextWrapping="Wrap" IsVisible="False" />
         <Border Name="LibraryEditor" Classes="surface">
           <StackPanel Spacing="8">
             <TextBlock Text="Library" FontSize="16" FontWeight="SemiBold" />
             <TextBox Name="TitleEditor" PlaceholderText="Meeting name" MaxLength="200" AutomationProperties.Name="Meeting name" />
             <local:MeetingTagEditor Name="DetailsTagEditor" />
+            <TextBlock Name="TagAutoSaveHint" Text="Tags save automatically" Classes="label" TextWrapping="Wrap" />
             <TextBlock Name="EditError" Foreground="{DynamicResource DestructiveColor}" TextWrapping="Wrap" IsVisible="False" />
           </StackPanel>
         </Border>
         <Border Classes="surface">
-          <StackPanel Spacing="8">
-            <TextBlock Text="Processing and diagnostics" FontSize="16" FontWeight="SemiBold" />
-            <TextBlock Name="DetailsProfile" Classes="label" TextWrapping="Wrap" />
-            <TextBox Name="MeetingDetailsText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" />
-          </StackPanel>
+          <Expander Name="DetailsDiagnostics" Header="Processing details" IsExpanded="False" HorizontalAlignment="Stretch">
+            <StackPanel Spacing="8">
+              <TextBlock Name="DetailsProfile" Classes="label" TextWrapping="Wrap" />
+              <TextBox Name="MeetingDetailsText" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" />
+            </StackPanel>
+          </Expander>
         </Border>
       </StackPanel>
     </ScrollViewer>
