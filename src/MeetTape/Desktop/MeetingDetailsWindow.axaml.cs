@@ -2,7 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
-using OriApps.MeetTape.Sessions;
+using Avalonia.Threading;
 
 namespace OriApps.MeetTape.Desktop;
 
@@ -11,25 +11,44 @@ public sealed partial class MeetingDetailsWindow : Window
     private readonly MainViewModel model;
     private readonly SessionRow original;
     private readonly Func<string, Task> copy;
-    private readonly List<string> tags;
-    private bool saving;
+    private MeetingTagEditor TagEditor => this.FindControl<MeetingTagEditor>("DetailsTagEditor")!;
+    private bool saving, closeAfterTagWrite;
 
     internal MeetingDetailsWindow(MainViewModel model, SessionRow row, Func<string, Task> copy, bool edit)
     {
         this.model = model;
         original = row;
         this.copy = copy;
-        tags = [.. row.Tags];
         AvaloniaXamlLoader.Load(this);
         this.FindControl<TextBox>("TitleEditor")!.Text = row.Title == "Unnamed meeting" && row.CustomTitle is null ? "" : row.Title;
         this.FindControl<Border>("LibraryEditor")!.IsVisible = row.CanEditLibrary;
         this.FindControl<Button>("SaveLibrary")!.IsVisible = row.CanEditLibrary;
-        var editor = this.FindControl<AutoCompleteBox>("TagEditor")!;
-        editor.AddHandler(InputElement.KeyDownEvent, TagKeyDown, RoutingStrategies.Bubble, handledEventsToo: true);
+        TagEditor.Reset(row.Tags, () => model.RecentTags, async tags =>
+        {
+            if (model.CurrentMeeting(original) is not { CanEditLibrary: true } current)
+                throw new InvalidOperationException("The selected meeting cannot be changed.");
+            await model.SaveMeetingTagsAsync(current, tags);
+        });
+        AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            Close();
+        }, RoutingStrategies.Tunnel);
+        Closing += (_, e) =>
+        {
+            if (saving || TagEditor.IsBusy) e.Cancel = true;
+            if (!saving && TagEditor.IsBusy) closeAfterTagWrite = true;
+        };
+        TagEditor.EditFinished += saved =>
+        {
+            if (!closeAfterTagWrite) return;
+            closeAfterTagWrite = false;
+            if (saved) Dispatcher.UIThread.Post(Close);
+        };
         model.PropertyChanged += ModelChanged;
         Closed += (_, _) => model.PropertyChanged -= ModelChanged;
         if (edit) Opened += (_, _) => this.FindControl<TextBox>("TitleEditor")!.Focus();
-        RenderTags();
         RefreshDetails();
     }
 
@@ -47,47 +66,6 @@ public sealed partial class MeetingDetailsWindow : Window
         this.FindControl<Button>("SaveLibrary")!.IsEnabled = row?.CanEditLibrary == true && !saving;
     }
 
-    private void TagKeyDown(object? sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        var editor = this.FindControl<AutoCompleteBox>("TagEditor")!;
-        if (editor.IsDropDownOpen && editor.SelectedItem is null) { editor.IsDropDownOpen = false; }
-        AddTag();
-        e.Handled = true;
-    }
-
-    private void AddTagClick(object? sender, RoutedEventArgs e) => AddTag();
-
-    private void AddTag()
-    {
-        var input = this.FindControl<AutoCompleteBox>("TagEditor")!;
-        string tag = (input.Text ?? "").Trim();
-        if (tag.Length == 0) return;
-        if (tag.Length > 60 || tag.Any(char.IsControl)) { ShowError("Use up to 60 characters per tag."); return; }
-        string canonical = model.KnownTags.FirstOrDefault(value => value.Equals(tag, StringComparison.OrdinalIgnoreCase)) ?? tag;
-        if (!tags.Contains(canonical, StringComparer.OrdinalIgnoreCase)) tags.Add(canonical);
-        input.IsDropDownOpen = false;
-        input.SelectedItem = null;
-        input.Text = "";
-        this.FindControl<TextBlock>("EditError")!.IsVisible = false;
-        RenderTags();
-    }
-
-    private void RenderTags()
-    {
-        var chips = this.FindControl<WrapPanel>("TagChips")!;
-        chips.Children.Clear();
-        foreach (string tag in tags)
-        {
-            var chip = new Button { Content = $"{tag} ×", Margin = new(0, 0, 6, 4), Classes = { "Outline" } };
-            ToolTip.SetTip(chip, $"Remove {tag}");
-            chip.Click += (_, _) => { tags.Remove(tag); RenderTags(); };
-            chips.Children.Add(chip);
-        }
-        this.FindControl<AutoCompleteBox>("TagEditor")!.ItemsSource = model.KnownTags
-            .Where(tag => !tags.Contains(tag, StringComparer.OrdinalIgnoreCase)).ToArray();
-    }
-
     private void ShowError(string message)
     {
         var error = this.FindControl<TextBlock>("EditError")!;
@@ -97,22 +75,30 @@ public sealed partial class MeetingDetailsWindow : Window
 
     private async void SaveClick(object? sender, RoutedEventArgs e)
     {
-        if (saving || model.CurrentMeeting(original) is not { CanEditLibrary: true } row) return;
+        if (saving || TagEditor.IsBusy || model.CurrentMeeting(original) is not { CanEditLibrary: true } row) return;
         string title = (this.FindControl<TextBox>("TitleEditor")!.Text ?? "").Trim();
         if (title.Any(char.IsControl) || (title.Length == 0 && original.Title != "Unnamed meeting"))
         { ShowError("Enter a meeting name on one line."); return; }
         saving = true;
         RefreshDetails();
+        bool committed = false;
         try
         {
+            if (!await TagEditor.CommitPendingAsync()) return;
             string? overrideTitle = title.Length == 0 ? null : title == original.Title ? original.CustomTitle : title;
-            await model.SaveMeetingLibraryAsync(row, overrideTitle, [.. tags]);
+            if (overrideTitle != row.CustomTitle)
+                await model.SaveMeetingTitleAsync(row, overrideTitle);
             model.SetInfo("Meeting details saved.");
-            Close();
+            committed = true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or System.Text.Json.JsonException)
         { ShowError("Could not save meeting details. Check the meeting folder and try again."); }
-        finally { saving = false; RefreshDetails(); }
+        finally
+        {
+            saving = false;
+            if (committed) Close();
+            else RefreshDetails();
+        }
     }
 
     private void CloseClick(object? sender, RoutedEventArgs e) { if (!saving) Close(); }

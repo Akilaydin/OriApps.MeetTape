@@ -1,0 +1,18 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="OriApps.MeetTape.Desktop.MeetingTagEditor">
+  <StackPanel Name="EditorSurface" Spacing="6">
+    <TextBlock Text="Tags" FontWeight="SemiBold" />
+    <WrapPanel Name="TagChips" />
+    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+      <TextBox Name="TagInput" PlaceholderText="Add a tag" AutomationProperties.Name="Add a tag"
+               TextChanged="InputChanged" GotFocus="InputFocused" />
+      <Button Grid.Column="1" Name="AddTag" Content="Add tag" Classes="Outline" Click="AddClicked" />
+    </Grid>
+    <StackPanel Name="Suggestions" IsVisible="False" Spacing="4">
+      <TextBlock Name="SuggestionsLabel" FontSize="11" />
+      <WrapPanel Name="SuggestionChips" />
+    </StackPanel>
+    <TextBlock Name="TagError" IsVisible="False" Foreground="{DynamicResource DestructiveColor}" TextWrapping="Wrap" />
+  </StackPanel>
+</UserControl>
