@@ -92,6 +92,31 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public bool SearchSummary { get => searchSummary; set => SetSearchScope(ref searchSummary, value); }
     public bool SearchTranscript { get => searchTranscript; set => SetSearchScope(ref searchTranscript, value); }
     public bool SearchingDocuments { get; private set; }
+    public string SearchScopeLabel
+    {
+        get
+        {
+            string[] fields = [SearchTitle ? "Title" : "", SearchDate ? "Date" : "", SearchTags ? "Tags" : "",
+                SearchSummary ? "Summary" : "", SearchTranscript ? "Transcript" : ""];
+            var active = fields.Where(name => name.Length > 0).ToArray();
+            return active.Length switch { 0 => "No fields", 5 => "All fields", _ => string.Join(", ", active) };
+        }
+    }
+
+    public bool HasLibraryFilters => statusFilter != 0 || HasTagFilters;
+    public string LibraryCountLabel => Sessions.Count == allSessions.Length && !HasLibraryFilters && string.IsNullOrWhiteSpace(SearchText)
+        ? $"{Sessions.Count}" : $"{Sessions.Count} of {allSessions.Length} meetings";
+    public IReadOnlyList<LibraryFilterChip> LibraryFilterChips =>
+        (statusFilter == 0 ? Enumerable.Empty<LibraryFilterChip>() : [new(StatusFilters[statusFilter], true)])
+        .Concat(tagFilters.OrderBy(tag => tag, StringComparer.CurrentCultureIgnoreCase).Select(tag => new LibraryFilterChip(tag, false))).ToArray();
+
+    public void RemoveTagFilter(string tag)
+    {
+        if (!tagFilters.Remove(tag)) return;
+        UpdateSessionList();
+        Changed();
+    }
+
     public bool HasTagFilters => tagFilters.Count > 0;
     public string ActiveTagFilters => string.Join(", ", tagFilters);
     public IReadOnlyList<string> KnownTags { get; private set; } = [];
@@ -655,11 +680,19 @@ public sealed class MainViewModel : INotifyPropertyChanged
         var rows = allSessions.Where(row => (statusFilter == 0 || row.StatusGroup == statusFilter)
             && tagFilters.All(tag => row.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase))
             && (query.Length == 0
-                || (SearchTitle && row.Title.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-                || (SearchDate && row.Date.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-                || (SearchTags && row.Tags.Any(tag => tag.Contains(query, StringComparison.CurrentCultureIgnoreCase)))
+                || (SearchTitle && row.Title.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || (SearchDate && row.Date.Contains(query, StringComparison.OrdinalIgnoreCase))
+                || (SearchTags && row.Tags.Any(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase)))
                 || documentMatches.ContainsKey(row.Directory)))
-            .Select(row => documentMatches.TryGetValue(row.Directory, out string? match) ? row with { SearchMatch = match } : row).ToArray();
+            .Select(row =>
+            {
+                if (query.Length == 0) return row;
+                string? match = SearchTitle && row.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ? $"Title: {row.Title}"
+                    : SearchDate && row.Date.Contains(query, StringComparison.OrdinalIgnoreCase) ? $"Date: {row.Date}"
+                    : SearchTags && row.Tags.FirstOrDefault(tag => tag.Contains(query, StringComparison.OrdinalIgnoreCase)) is { } tag ? $"Tags: {tag}"
+                    : documentMatches.GetValueOrDefault(row.Directory);
+                return row with { SearchMatch = match, SearchQuery = query };
+            }).ToArray();
         for (int i = Sessions.Count - 1; i >= 0; i--)
             if (!rows.Any(row => SameMeeting(row, Sessions[i]))) Sessions.RemoveAt(i);
         for (int i = 0; i < rows.Length; i++)
@@ -1005,6 +1038,12 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private void Changed() => PropertyChanged?.Invoke(this, new(null));
 }
 
+public sealed record LibraryFilterChip(string Name, bool IsStatus)
+{
+    public string Label => Name + " ×";
+    public string AccessibleName => $"Remove {(IsStatus ? "status" : "tag")} filter: {Name}";
+}
+
 public sealed record SessionRow(string Directory, Guid? Id, string Title, string Date, string Status,
     string Progress, double ProgressPercent, string? Diagnostic, bool NeedsPreparation, bool HasTranscript, bool HasSummary)
 {
@@ -1033,6 +1072,7 @@ public sealed record SessionRow(string Directory, Guid? Id, string Title, string
     public bool CanDelete { get; init; }
     public string SummaryPreview { get; init; } = "Summary required";
     public string? SearchMatch { get; init; }
+    public string SearchQuery { get; init; } = "";
     public string LibraryPreview => SearchMatch ?? SummaryPreview;
     internal DateTimeOffset? TagRecency { get; init; }
     public IReadOnlyList<string> Tags { get; init; } = Array.Empty<string>();
