@@ -107,7 +107,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     // Only newly entered secrets live here. Existing keys are never loaded into controls.
     public string NewTranscriptionKey { get; set; } = "";
     public string NewSummaryKey { get; set; } = "";
-    public string Message { get; private set; } = "Changes apply to new recordings and explicit Resume. Empty key fields keep existing keys.";
+    public string Message { get; private set; } = "";
     public bool CanSave { get; private set; } = true;
     public bool Saved { get; private set; }
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -171,13 +171,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         MeSilenceThresholdDb, ThemSilenceThresholdDb, NotifyOnMicrophoneRelease.ToString(), MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
         TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable,
         SelectedTranscriptionMode.Value.ToString(), LocalModelPath, LocalRunnerPath, LocalLanguage, LocalThreads,
-        SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable, ReminderEditor.Signature];
+        SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable, ReminderEditor.Signature, ReminderEditor.RunAtWindowsStartup.ToString()];
 
     public void LoadTranscriptionPrompt() => ReloadPrompt(ref transcriptionDocument, TranscriptionPrompt);
     public void SetLocalModelPath(string path)
     {
         LocalModelPath = path;
-        ModelDownloadStatus = "Model selected. Save settings to use it.";
+        ModelDownloadStatus = "Model selected. Apply transcription settings to use it.";
         Changed();
     }
     internal void ReportModelPickerError() => SetModelDownloadStatus("Cannot select a local GGUF model. Retry or enter its path manually.");
@@ -220,7 +220,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
                     throw new InvalidDataException("Model checksum verification failed.");
             File.Move(temporary, target, overwrite: true);
             LocalModelPath = target;
-            ModelDownloadStatus = "Parakeet Ultra downloaded and verified. Save settings to use it.";
+            ModelDownloadStatus = "Parakeet Ultra downloaded and verified. Apply transcription settings to use it.";
         }
         catch (OperationCanceledException) { ModelDownloadStatus = "Model download canceled."; }
         catch (TimeoutException) { ModelDownloadStatus = "Model download timed out. Retry or choose an existing model."; }
@@ -310,80 +310,172 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out int value)
             ? value : throw new InvalidDataException($"{label} must be a whole number.");
 
-    public async Task SaveAsync()
+    internal enum Setting
     {
-        if (!CanSave) return;
-        CanSave = false; Saved = false; Changed();
+        Microphone, Playback, MicrophoneMode, MeetingsRoot, FfmpegPath, LibraryPreviewLines, Trim,
+        Transcribe, Summary, ChunkSeconds, MeDisplayName, RecordingHotkey, OfferRecordingOnMicrophoneUse,
+        MicrophoneApplications, NotifyOnSilence, SilenceMinutes, MeSilenceThresholdDb, ThemSilenceThresholdDb,
+        NotifyOnMicrophoneRelease, MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
+        TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable,
+        SelectedTranscriptionMode, LocalModelPath, LocalRunnerPath, LocalLanguage, LocalThreads,
+        SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable, Reminders, Startup
+    }
+
+    private readonly SemaphoreSlim saveGate = new(1, 1);
+    private int pendingSaves;
+    internal bool IsBusy => pendingSaves != 0;
+    internal Task SaveSettingAsync(Setting setting) => setting == Setting.Transcribe && !Transcribe && Summary
+        ? SaveAsync(Setting.Transcribe, Setting.Summary) : SaveAsync(setting);
+
+    internal async Task PersistReminderChangeAsync(Func<bool> change)
+    {
+        if (IsBusy) return;
+        var undo = ReminderEditor.CaptureUndo();
+        if (!change()) return;
+        if (!await SaveCoreAsync([Setting.Reminders])) undo();
+    }
+    internal Task ApplyTranscriptionAsync() => SaveAsync(Setting.TranscriptionEndpoint, Setting.TranscriptionModel,
+        Setting.TranscriptionPrompt, Setting.TranscriptionKeyVariable, Setting.SelectedTranscriptionMode,
+        Setting.LocalModelPath, Setting.LocalRunnerPath, Setting.LocalLanguage, Setting.LocalThreads);
+    internal Task ApplySummaryAsync() => SaveAsync(Setting.SummaryEndpoint, Setting.SummaryModel,
+        Setting.SummaryPrompt, Setting.SummaryKeyVariable);
+
+    private Task SaveAsync(Setting setting) => SaveAsync([setting]);
+    public Task SaveAsync() => SaveCoreAsync(null);
+    private Task SaveAsync(params Setting[] settings) => SaveCoreAsync(settings);
+
+    private async Task<bool> SaveCoreAsync(Setting[]? selection)
+    {
+        bool all = selection is null;
+        bool Includes(Setting setting) => all || selection!.Contains(setting);
+        using var pending = new SaveScope(this);
+        await saveGate.WaitAsync();
+        CanSave = false;
+        PropertyChanged?.Invoke(this, new(nameof(CanSave)));
         Action<bool>? finishHotkey = null;
         try
         {
-            if (!ReminderEditor.Commit())
+            if (!all && selection!.Length == 1 && selection[0] != Setting.Startup
+                && originalFields[(int)selection[0]] == Fields()[(int)selection[0]])
+                return true;
+            Saved = false;
+            if (all && !ReminderEditor.Commit())
                 throw new InvalidDataException(ReminderEditor.Error);
-            RecordingHotkey = RecordingHotkeyBinding.Parse(RecordingHotkey).Text;
-            if (!int.TryParse(ChunkSeconds, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds))
-                throw new InvalidDataException("Chunk duration must be a whole number between 1 and 340.");
-            var json = JsonNode.Parse(original)!.AsObject();
-            json["meetingsRoot"] = MeetingsRoot.Trim();
-            if (json.ContainsKey("libraryPreviewLines") || LibraryPreviewLines != Configuration.DefaultLibraryPreviewLines)
-                json["libraryPreviewLines"] = LibraryPreviewLines;
-            json["capture"] ??= new JsonObject();
-            json["capture"]!["microphoneDeviceId"] = Microphone.Id;
-            json["capture"]!["playbackDeviceId"] = Playback.Id;
-            if (json["capture"]!.AsObject().ContainsKey("microphoneMode") || MicrophoneMode.Value != MicrophoneCaptureMode.WindowsDefault)
-                json["capture"]!["microphoneMode"] = JsonNamingPolicy.CamelCase.ConvertName(MicrophoneMode.Value.ToString());
-            json["capture"]!["ffmpegPath"] = FfmpegPath.Trim();
-            if (json.ContainsKey("recordingHotkey") || RecordingHotkey != RecordingHotkeyBinding.DefaultShortcut)
-                json["recordingHotkey"] = RecordingHotkey;
-            if (json.ContainsKey("offerRecordingOnMicrophoneUse") || OfferRecordingOnMicrophoneUse)
-                json["offerRecordingOnMicrophoneUse"] = OfferRecordingOnMicrophoneUse;
-            var applications = MicrophoneApplications.Split([',', ';', '\n', '\r'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            if (json.ContainsKey("microphoneApplications") || applications.Length > 0)
-                json["microphoneApplications"] = JsonSerializer.SerializeToNode(applications);
-            var end = new RecordingEndSettings
+
+            bool transcription = Includes(Setting.TranscriptionEndpoint);
+            bool summary = Includes(Setting.SummaryEndpoint);
+            var prior = JsonNode.Parse(original)!.AsObject();
+            var json = (JsonObject)prior.DeepClone();
+            JsonObject Section(string name)
             {
-                NotifyOnSilence = NotifyOnSilence,
-                SilenceMinutes = ParseInteger(SilenceMinutes, "Silence duration"),
-                MeSilenceThresholdDb = ParseInteger(MeSilenceThresholdDb, "Me silence threshold"),
-                ThemSilenceThresholdDb = ParseInteger(ThemSilenceThresholdDb, "Them silence threshold"),
-                NotifyOnMicrophoneRelease = NotifyOnMicrophoneRelease,
-                MicrophoneReleaseSeconds = ParseInteger(MicrophoneReleaseSeconds, "Microphone release delay")
-            };
-            if (json.ContainsKey("recordingEnd") || end != new RecordingEndSettings())
-                json["recordingEnd"] = JsonSerializer.SerializeToNode(end, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-            int trimThreshold = ParseInteger(TrimSilenceThresholdDb, "Trim silence threshold");
-            if (json.ContainsKey("trimSilenceThresholdDb") || trimThreshold != -45)
-                json["trimSilenceThresholdDb"] = trimThreshold;
-            json["stages"] = new JsonObject { ["trim"] = Trim, ["transcribe"] = Transcribe, ["summary"] = Summary };
-            json["chunkSeconds"] = seconds;
-            if (json.ContainsKey("meDisplayName") || MeDisplayName.Trim() != "Me")
-                json["meDisplayName"] = MeDisplayName.Trim();
-            json["transcription"] = Api(TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable);
-            json["transcriptionMode"] = JsonNamingPolicy.CamelCase.ConvertName(SelectedTranscriptionMode.Value.ToString());
-            if (!int.TryParse(LocalThreads, NumberStyles.None, CultureInfo.InvariantCulture, out int threads))
-                throw new InvalidDataException("Local CPU threads must be a whole number from 1 to 64.");
-            json["localTranscription"] = new JsonObject
+                json[name] ??= new JsonObject();
+                return json[name]!.AsObject();
+            }
+            void Store(Setting setting, JsonObject target, string name, JsonNode? value, bool omitDefault = false)
             {
-                ["modelPath"] = LocalModelPath.Trim(), ["runnerPath"] = LocalRunnerPath.Trim(),
-                ["language"] = LocalLanguage.Trim(), ["threads"] = threads
-            };
-            json["summary"] = Api(SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable);
-            if (json.ContainsKey("reminders") || ReminderEditor.Items.Count > 0 || ReminderEditor.RunAtWindowsStartup)
-                json["reminders"] = JsonSerializer.SerializeToNode(ReminderEditor.Snapshot(),
-                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                if (Includes(setting) && (target.ContainsKey(name) || !omitDefault))
+                    target[name] = value;
+            }
+            void StoreInt(Setting setting, JsonObject target, string name, string value, string label, int? defaultValue = null)
+            {
+                if (!Includes(setting)) return;
+                int parsed = ParseInteger(value, label);
+                Store(setting, target, name, parsed, parsed == defaultValue);
+            }
+            if (Includes(Setting.MeetingsRoot) && !all && !Directory.Exists(Path.GetFullPath(MeetingsRoot.Trim(), Path.GetDirectoryName(ConfigurationPath)!)))
+                throw new InvalidDataException("Meetings folder does not exist. Choose an existing folder.");
+            Store(Setting.MeetingsRoot, json, "meetingsRoot", MeetingsRoot.Trim());
+            Store(Setting.LibraryPreviewLines, json, "libraryPreviewLines", LibraryPreviewLines,
+                LibraryPreviewLines == Configuration.DefaultLibraryPreviewLines);
+            if (Includes(Setting.Microphone) || Includes(Setting.Playback) || Includes(Setting.MicrophoneMode) || Includes(Setting.FfmpegPath))
+            {
+                var capture = Section("capture");
+                Store(Setting.Microphone, capture, "microphoneDeviceId", Microphone.Id);
+                Store(Setting.Playback, capture, "playbackDeviceId", Playback.Id);
+                Store(Setting.MicrophoneMode, capture, "microphoneMode",
+                    JsonNamingPolicy.CamelCase.ConvertName(MicrophoneMode.Value.ToString()),
+                    MicrophoneMode.Value == MicrophoneCaptureMode.WindowsDefault);
+                var executable = FfmpegPath.Trim();
+                if (Includes(Setting.FfmpegPath) && !all && !executable.Equals("ffmpeg", StringComparison.OrdinalIgnoreCase) &&
+                    !executable.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase) && !File.Exists(Path.GetFullPath(executable)))
+                    throw new InvalidDataException("FFmpeg executable not found. Choose an existing file or use the bundled FFmpeg.");
+                Store(Setting.FfmpegPath, capture, "ffmpegPath", executable);
+            }
+            if (Includes(Setting.RecordingHotkey))
+            {
+                RecordingHotkey = RecordingHotkeyBinding.Parse(RecordingHotkey).Text;
+                Store(Setting.RecordingHotkey, json, "recordingHotkey", RecordingHotkey,
+                    RecordingHotkey == RecordingHotkeyBinding.DefaultShortcut);
+            }
+            Store(Setting.OfferRecordingOnMicrophoneUse, json, "offerRecordingOnMicrophoneUse", OfferRecordingOnMicrophoneUse, !OfferRecordingOnMicrophoneUse);
+            if (Includes(Setting.MicrophoneApplications))
+            {
+                var applications = MicrophoneApplications.Split([',', ';', '\n', '\r'],
+                    StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                Store(Setting.MicrophoneApplications, json, "microphoneApplications", JsonSerializer.SerializeToNode(applications), applications.Length == 0);
+            }
+            var endFields = new[] { Setting.NotifyOnSilence, Setting.SilenceMinutes, Setting.MeSilenceThresholdDb,
+                Setting.ThemSilenceThresholdDb, Setting.NotifyOnMicrophoneRelease, Setting.MicrophoneReleaseSeconds };
+            if (endFields.Any(Includes))
+            {
+                var end = Section("recordingEnd");
+                var defaults = new RecordingEndSettings();
+                Store(Setting.NotifyOnSilence, end, "notifyOnSilence", NotifyOnSilence, NotifyOnSilence == defaults.NotifyOnSilence);
+                StoreInt(Setting.SilenceMinutes, end, "silenceMinutes", SilenceMinutes, "Silence duration", defaults.SilenceMinutes);
+                StoreInt(Setting.MeSilenceThresholdDb, end, "meSilenceThresholdDb", MeSilenceThresholdDb, "Me silence threshold", defaults.MeSilenceThresholdDb);
+                StoreInt(Setting.ThemSilenceThresholdDb, end, "themSilenceThresholdDb", ThemSilenceThresholdDb, "Them silence threshold", defaults.ThemSilenceThresholdDb);
+                Store(Setting.NotifyOnMicrophoneRelease, end, "notifyOnMicrophoneRelease", NotifyOnMicrophoneRelease, NotifyOnMicrophoneRelease == defaults.NotifyOnMicrophoneRelease);
+                StoreInt(Setting.MicrophoneReleaseSeconds, end, "microphoneReleaseSeconds", MicrophoneReleaseSeconds, "Microphone release delay", defaults.MicrophoneReleaseSeconds);
+                if (end.Count == 0 && !prior.ContainsKey("recordingEnd")) json.Remove("recordingEnd");
+            }
+            StoreInt(Setting.TrimSilenceThresholdDb, json, "trimSilenceThresholdDb", TrimSilenceThresholdDb, "Trim silence threshold", -45);
+            bool disableSummary = !all && Includes(Setting.Transcribe) && !Transcribe && Includes(Setting.Summary);
+            if (Includes(Setting.Trim) || Includes(Setting.Transcribe) || Includes(Setting.Summary))
+            {
+                var stages = Section("stages");
+                Store(Setting.Trim, stages, "trim", Trim);
+                Store(Setting.Transcribe, stages, "transcribe", Transcribe);
+                Store(Setting.Summary, stages, "summary", !disableSummary && Summary);
+            }
+            StoreInt(Setting.ChunkSeconds, json, "chunkSeconds", ChunkSeconds, "Chunk duration");
+            Store(Setting.MeDisplayName, json, "meDisplayName", MeDisplayName.Trim(), MeDisplayName.Trim() == "Me");
             var keys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            AddKey(keys, TranscriptionKeyVariable.Trim(), NewTranscriptionKey);
-            AddKey(keys, SummaryKeyVariable.Trim(), NewSummaryKey);
             var editedPrompts = new List<PromptDocument>();
-            AddPromptEdit(editedPrompts, transcriptionDocument, TranscriptionPrompt);
-            AddPromptEdit(editedPrompts, summaryDocument, SummaryPrompt);
+            if (transcription)
+            {
+                json["transcription"] = Api(TranscriptionEndpoint, TranscriptionModel, TranscriptionPrompt, TranscriptionKeyVariable);
+                json["transcriptionMode"] = JsonNamingPolicy.CamelCase.ConvertName(SelectedTranscriptionMode.Value.ToString());
+                json["localTranscription"] = new JsonObject
+                {
+                    ["modelPath"] = LocalModelPath.Trim(), ["runnerPath"] = LocalRunnerPath.Trim(),
+                    ["language"] = LocalLanguage.Trim(), ["threads"] = ParseInteger(LocalThreads, "Local CPU threads")
+                };
+                AddKey(keys, TranscriptionKeyVariable.Trim(), NewTranscriptionKey);
+                AddPromptEdit(editedPrompts, transcriptionDocument, TranscriptionPrompt);
+            }
+            if (summary)
+            {
+                json["summary"] = Api(SummaryEndpoint, SummaryModel, SummaryPrompt, SummaryKeyVariable);
+                AddKey(keys, SummaryKeyVariable.Trim(), NewSummaryKey);
+                AddPromptEdit(editedPrompts, summaryDocument, SummaryPrompt);
+            }
+            if (Includes(Setting.Reminders) || Includes(Setting.Startup))
+            {
+                var reminders = Section("reminders");
+                Store(Setting.Startup, reminders, "runAtWindowsStartup", ReminderEditor.RunAtWindowsStartup, !ReminderEditor.RunAtWindowsStartup);
+                Store(Setting.Reminders, reminders, "items", JsonSerializer.SerializeToNode(ReminderEditor.Snapshot().Items,
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }), ReminderEditor.Items.Count == 0);
+                if (reminders.Count == 0 && !prior.ContainsKey("reminders")) json.Remove("reminders");
+            }
+            var savedFields = Fields();
+            string transcriptionKey = NewTranscriptionKey, summaryKey = NewSummaryKey;
             string updated = JsonNode.DeepEquals(json, JsonNode.Parse(original)) ? original :
                 json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + (original.EndsWith('\n') ? Environment.NewLine : "");
             _ = ConfigurationLoader.Parse(updated, ConfigurationPath, validatePrompts: false);
-            if (RecordingHotkey != originalRecordingHotkey) finishHotkey = prepareHotkey?.Invoke(RecordingHotkey);
+            if (Includes(Setting.RecordingHotkey) && RecordingHotkey != originalRecordingHotkey) finishHotkey = prepareHotkey?.Invoke(RecordingHotkey);
             var result = await Task.Run(() =>
             {
-                string? error = ConfigurationStore.Save(ConfigurationPath, original, updated, keys, setKey, editedPrompts);
+                string? error = ConfigurationStore.Save(ConfigurationPath, original, updated, keys, setKey, editedPrompts, rollbackConfigurationOnKeyFailure: !all);
                 bool configurationSaved = error is null;
                 if (error is not null)
                 {
@@ -399,28 +491,43 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             if (result.ConfigurationSaved)
             {
                 original = updated;
-                originalRecordingHotkey = RecordingHotkey;
-                originalTranscriptionMode = SelectedTranscriptionMode.Value;
+                if (Includes(Setting.RecordingHotkey)) originalRecordingHotkey = savedFields[(int)Setting.RecordingHotkey];
+                if (transcription) originalTranscriptionMode = Enum.Parse<TranscriptionMode>(savedFields[(int)Setting.SelectedTranscriptionMode]);
             }
             var completeHotkey = finishHotkey; finishHotkey = null;
             completeHotkey?.Invoke(result.ConfigurationSaved);
             Saved = error is null;
-            Message = error ?? "Saved. Capture changes apply to the next recording; running jobs keep their current transcription mode. Queued and resumed jobs use the selected mode; incompatible checkpoints are archived before reprocessing. Switching to Cloud API can incur charges.";
+            Message = error ?? "Saved.";
             if (Saved)
             {
-                original = updated; originalFields = Fields(); ClearSecrets();
+                if (disableSummary) Summary = false;
+                if (disableSummary) savedFields[(int)Setting.Summary] = false.ToString();
+                foreach (var setting in selection ?? Enum.GetValues<Setting>())
+                    originalFields[(int)setting] = savedFields[(int)setting];
+                if (transcription && NewTranscriptionKey == transcriptionKey) NewTranscriptionKey = "";
+                if (summary && NewSummaryKey == summaryKey) NewSummaryKey = "";
                 if (applySettings is not null)
                     await applySettings(ConfigurationLoader.Parse(updated, ConfigurationPath, validatePrompts: false));
             }
+            return Saved;
         }
         catch (InvalidDataException ex) { AppDiagnostics.Error("settings", "Save", ex); Message = ex.Message; }
         catch (Exception error)
         {
             AppDiagnostics.Error("settings", "Save/apply", error);
-            Message = AppDiagnostics.UserMessage(error, Saved ? "Settings saved, but could not be applied to the running app. Reopen Settings and Save to retry; current recording retained." :
+            Message = AppDiagnostics.UserMessage(error, Saved ? "Settings saved, but could not be applied to the running app. Reopen Settings and retry; current recording retained." :
                 "Cannot save all settings or prompts. Check paths and permissions; remaining edits are retained. Some files may already have been saved; secrets are not logged.");
         }
-        finally { finishHotkey?.Invoke(false); CanSave = true; Changed(); }
+        finally { finishHotkey?.Invoke(false); saveGate.Release(); CanSave = true; Changed(); }
+        return Saved;
+    }
+
+    private sealed class SaveScope : IDisposable
+    {
+        private readonly SettingsViewModel model;
+        internal SaveScope(SettingsViewModel model) { this.model = model; model.pendingSaves++; }
+        public void Dispose() => model.pendingSaves--;
+
     }
 
     private void AddPromptEdit(List<PromptDocument> edits, PromptDocument document, string configuredPath)

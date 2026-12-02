@@ -4,6 +4,8 @@ using OriApps.MeetTape.Settings;
 using OriApps.MeetTape.Updates;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
+using Avalonia.Input;
+using Setting = OriApps.MeetTape.Desktop.SettingsViewModel.Setting;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
 using System.Diagnostics;
@@ -26,6 +28,7 @@ public sealed partial class SettingsWindow : Window
     private Func<Guid, Task>? endLevelPreview;
     private CancellationTokenSource? levelTest;
     private bool closed;
+    private bool opened;
     internal Func<string, Task<IReadOnlyList<MicrophoneApplicationChoice>>>? DiscoverMicrophoneApplications { get; set; }
     internal Func<IReadOnlyList<MicrophoneApplicationChoice>, Task<string[]?>>? PickMicrophoneApplications { get; set; }
     private MainViewModel AboutModel => (MainViewModel)this.FindControl<StackPanel>("AboutPanel")!.DataContext!;
@@ -33,6 +36,7 @@ public sealed partial class SettingsWindow : Window
     public SettingsWindow()
     {
         AvaloniaXamlLoader.Load(this);
+        Opened += (_, _) => opened = true;
         var about = this.FindControl<StackPanel>("AboutPanel")!;
         about.DataContext = new MainViewModel(); about.IsEnabled = false;
         Closed += (_, _) => { (DataContext as SettingsViewModel)?.CancelModelDownload(); (DataContext as SettingsViewModel)?.ClearSecrets(); };
@@ -48,7 +52,7 @@ public sealed partial class SettingsWindow : Window
         {
             if (AboutModel.IsUpdating) { e.Cancel = true; return; }
             if (DataContext is not SettingsViewModel settings) return;
-            if (!settings.CanSave) { e.Cancel = true; return; }
+            if (settings.IsBusy) { e.Cancel = true; return; }
             if (discardConfirmed || !settings.HasUnsavedChanges) return;
             e.Cancel = true;
             if (confirmingClose) return;
@@ -83,12 +87,78 @@ public sealed partial class SettingsWindow : Window
         discard.Click += (_, _) => dialog.Close(true);
         return dialog.ShowDialog<bool>(this);
     }
-    private async void SaveClick(object? sender, RoutedEventArgs e)
+    private async void ApplyTranscriptionClick(object? sender, RoutedEventArgs e)
     {
-        var settings = (SettingsViewModel)DataContext!;
+        if (DataContext is not SettingsViewModel settings || settings.IsBusy) return;
         if (settings.RequiresModeSwitchConfirmation && !await (ConfirmModeSwitch?.Invoke() ?? AskModeSwitchAsync()))
             return;
-        await settings.SaveAsync();
+        await settings.ApplyTranscriptionAsync();
+    }
+
+    private async void ApplySummaryClick(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is SettingsViewModel settings && !settings.IsBusy) await settings.ApplySummaryAsync();
+    }
+
+    private async void SimpleToggleChanged(object? sender, RoutedEventArgs e)
+    {
+        if (!opened || closed || DataContext is not SettingsViewModel model || sender is not CheckBox
+            { Tag: string tag, IsChecked: bool value } || !Enum.TryParse(tag, out Setting setting)) return;
+        switch (setting)
+        {
+            case Setting.Startup: model.ReminderEditor.RunAtWindowsStartup = value; break;
+            case Setting.OfferRecordingOnMicrophoneUse: model.OfferRecordingOnMicrophoneUse = value; break;
+            case Setting.NotifyOnMicrophoneRelease: model.NotifyOnMicrophoneRelease = value; break;
+            case Setting.NotifyOnSilence: model.NotifyOnSilence = value; break;
+            case Setting.Trim: model.Trim = value; break;
+            case Setting.Transcribe: model.Transcribe = value; break;
+            case Setting.Summary: model.Summary = value; break;
+        }
+        await model.SaveSettingAsync(setting);
+    }
+
+    private async void SimpleSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (!opened || closed || !ReferenceEquals(e.Source, sender) || DataContext is not SettingsViewModel model ||
+            sender is not ComboBox { Tag: string tag, SelectedItem: { } choice } || !Enum.TryParse(tag, out Setting setting)) return;
+        switch (setting)
+        {
+            case Setting.LibraryPreviewLines when choice is int lines: model.LibraryPreviewLines = lines; break;
+            case Setting.Microphone when choice is DeviceChoice mic: model.Microphone = mic; break;
+            case Setting.Playback when choice is DeviceChoice playback: model.Playback = playback; break;
+            case Setting.MicrophoneMode when choice is MicrophoneModeChoice mode: model.MicrophoneMode = mode; break;
+        }
+        await model.SaveSettingAsync(setting);
+    }
+
+    private async void FinishFieldEditing(object? sender, RoutedEventArgs e) => await SaveFieldAsync(sender);
+    private async void FieldKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        await SaveFieldAsync(sender);
+    }
+
+    internal Task SaveFieldAsync(object? field)
+    {
+        if (!opened || closed || DataContext is not SettingsViewModel model || field is not TextBox
+            { Tag: string tag } box || !Enum.TryParse(tag, out Setting setting)) return Task.CompletedTask;
+        string value = box.Text ?? "";
+        switch (setting)
+        {
+            case Setting.MicrophoneApplications: model.MicrophoneApplications = value; break;
+            case Setting.MicrophoneReleaseSeconds: model.MicrophoneReleaseSeconds = value; break;
+            case Setting.MeetingsRoot: model.MeetingsRoot = value; break;
+            case Setting.FfmpegPath: model.FfmpegPath = value; break;
+            case Setting.RecordingHotkey: model.RecordingHotkey = value; break;
+            case Setting.SilenceMinutes: model.SilenceMinutes = value; break;
+            case Setting.MeSilenceThresholdDb: model.MeSilenceThresholdDb = value; break;
+            case Setting.ThemSilenceThresholdDb: model.ThemSilenceThresholdDb = value; break;
+            case Setting.TrimSilenceThresholdDb: model.TrimSilenceThresholdDb = value; break;
+            case Setting.ChunkSeconds: model.ChunkSeconds = value; break;
+            case Setting.MeDisplayName: model.MeDisplayName = value; break;
+        }
+        return model.SaveSettingAsync(setting);
     }
 
     internal void ConfigureLevelPreview(Func<Guid, CaptureSettings, Task> begin,
@@ -241,7 +311,10 @@ public sealed partial class SettingsWindow : Window
             if (closed) return;
             var picked = await (PickMicrophoneApplications?.Invoke(choices) ?? ShowApplicationPickerAsync(choices));
             if (!closed && picked is not null)
+            {
                 field.SetCurrentValue(TextBox.TextProperty, string.Join(", ", picked));
+                await SaveFieldAsync(field);
+            }
         }
         catch (Exception error)
         {
@@ -270,7 +343,7 @@ public sealed partial class SettingsWindow : Window
         var grid = new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new(20), RowSpacing = 12 };
         var help = new TextBlock
         {
-            Text = "Select apps that may trigger recording reminders. Common apps, open windows and current microphone users are listed. Changes apply when you save Settings.",
+            Text = "Select apps that may trigger recording reminders. Common apps, open windows and current microphone users are listed. Use selected applications to save the list.",
             TextWrapping = Avalonia.Media.TextWrapping.Wrap
         };
         var scroll = new ScrollViewer { Content = list, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
@@ -330,8 +403,12 @@ public sealed partial class SettingsWindow : Window
         error.IsVisible = false;
         try
         {
-            if (await (ChoosePath?.Invoke(folder) ?? PickLocalPathAsync(folder)) is { } path)
-                this.FindControl<TextBox>(folder ? "MeetingsFolder" : "FfmpegExecutable")!.SetCurrentValue(TextBox.TextProperty, path);
+            if (await (ChoosePath?.Invoke(folder) ?? PickLocalPathAsync(folder)) is { } path && !closed)
+            {
+                var field = this.FindControl<TextBox>(folder ? "MeetingsFolder" : "FfmpegExecutable")!;
+                field.SetCurrentValue(TextBox.TextProperty, path);
+                await SaveFieldAsync(field);
+            }
         }
         catch (Exception ex)
         {
@@ -390,12 +467,18 @@ public sealed partial class SettingsWindow : Window
     private void LoadSummaryPromptClick(object? sender, RoutedEventArgs e) => ((SettingsViewModel)DataContext!).LoadSummaryPrompt();
     private void CloseClick(object? sender, RoutedEventArgs e) => Close();
     private ReminderEditor ReminderModel => ((SettingsViewModel)DataContext!).ReminderEditor;
-    private void AddReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Add();
-    private void EditReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Edit();
-    private void ToggleReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Toggle();
-    private void DeleteReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Delete();
-    private void SaveReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Commit();
-    private void CancelReminderClick(object? sender, RoutedEventArgs e) => ReminderModel.Cancel();
+    private SettingsViewModel SettingsModel => (SettingsViewModel)DataContext!;
+    private void AddReminderClick(object? sender, RoutedEventArgs e) { if (!SettingsModel.IsBusy) ReminderModel.Add(); }
+    private void EditReminderClick(object? sender, RoutedEventArgs e) { if (!SettingsModel.IsBusy) ReminderModel.Edit(); }
+    private async void ToggleReminderClick(object? sender, RoutedEventArgs e) => await PersistReminderActionAsync(ReminderModel.Toggle);
+    private async void DeleteReminderClick(object? sender, RoutedEventArgs e) => await PersistReminderActionAsync(ReminderModel.Delete);
+    private async void SaveReminderClick(object? sender, RoutedEventArgs e) => await SettingsModel.PersistReminderChangeAsync(ReminderModel.Commit);
+    private void CancelReminderClick(object? sender, RoutedEventArgs e) { if (!SettingsModel.IsBusy) ReminderModel.Cancel(); }
+    private Task PersistReminderActionAsync(Action action) => SettingsModel.PersistReminderChangeAsync(() =>
+    {
+        if (ReminderModel.Selected is null) return false;
+        action(); return true;
+    });
     internal void ConfigureAbout(MainViewModel model, IAppUpdates updates, Func<Task> update)
     {
         if (aboutViewModel is not null) aboutViewModel.PropertyChanged -= AboutStateChanged;
@@ -406,12 +489,23 @@ public sealed partial class SettingsWindow : Window
         about.DataContext = model; about.IsEnabled = true;
         AboutStateChanged(null, new(null));
     }
-    private void AboutStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e) => IsEnabled = aboutViewModel?.IsUpdating != true;
+    private void AboutStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (aboutViewModel is not { } model) return;
+        IsEnabled = !model.IsUpdating;
+        bool hasTarget = model.AvailableVersion is not ("None" or "Not checked" or "Unknown" or "Unavailable");
+        var version = this.FindControl<TextBlock>("AvailableVersion")!;
+        version.IsVisible = hasTarget;
+        version.Text = hasTarget ? $"Available version: {model.AvailableVersion}" : "";
+        this.FindControl<Button>("UpdateButton")!.IsVisible = hasTarget;
+        this.FindControl<TextBlock>("UpdateStatus")!.Text =
+            model.UpdateStatus == "No update available." ? "You’re up to date" : model.UpdateStatus;
+    }
     private async void UpdateClick(object? sender, RoutedEventArgs e)
     {
         if (!AboutModel.CanApplyUpdate || requestUpdate is null) return;
-        if (DataContext is SettingsViewModel settings && (!settings.CanSave || settings.HasUnsavedChanges))
-        { AboutModel.UpdateStatus = "Save settings or discard edits before updating MeetTape."; return; }
+        if (DataContext is SettingsViewModel settings && (settings.IsBusy || settings.HasUnsavedChanges))
+        { AboutModel.UpdateStatus = "Apply or discard pending settings edits before updating MeetTape."; return; }
         await requestUpdate();
     }
     private void OpenLogsFolderClick(object? sender, RoutedEventArgs e)

@@ -3,6 +3,8 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.Controls.Documents;
+using Avalonia.Media;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
 using OriApps.MeetTape.Sessions;
@@ -170,7 +172,37 @@ public sealed partial class MainWindow : Window
         if (sender is Button { Content: string tag }) Model.ToggleTagFilter(tag);
     }
 
-    private void ClearTagsClick(object? sender, RoutedEventArgs e) => Model.ClearTagFilters();
+    private void RemoveLibraryFilterClick(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: LibraryFilterChip chip }) return;
+        if (chip.IsStatus) Model.StatusFilter = 0;
+        else Model.RemoveTagFilter(chip.Name);
+    }
+
+    private void SearchExcerptChanged(object? sender, EventArgs e)
+    {
+        if (sender is not TextBlock block) return;
+        block.Inlines!.Clear();
+        block.IsVisible = block.DataContext is SessionRow { SearchMatch: not null };
+        if (block.DataContext is not SessionRow { SearchMatch: { } excerpt } row) return;
+        int separator = excerpt.IndexOf(": ", StringComparison.Ordinal);
+        if (separator < 0) return;
+        block.Inlines.Add(new Run($"In {excerpt[..separator].ToLowerInvariant()}: ") { FontWeight = FontWeight.SemiBold });
+        string body = excerpt[(separator + 2)..];
+        string query = System.Text.RegularExpressions.Regex.Replace(row.SearchQuery, @"\s+", " ");
+        // The document preview bounds extracted matches to 120 UTF-16 code units.
+        if (query.Length > 120)
+            query = query[..(char.IsHighSurrogate(query[119]) ? 119 : 120)];
+        int match = query.Length == 0 ? -1 : body.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+        if (match < 0) { block.Inlines.Add(new Run(body)); return; }
+        // Keep the first match visible even for a very long title or surrogate pair.
+        int start = Math.Max(0, match - 40);
+        if (start > 0 && char.IsLowSurrogate(body[start])) start--;
+        block.Inlines.Add(new Run((start > 0 ? "…" : "") + body[start..match]));
+        block.Inlines.Add(new Run(body.Substring(match, query.Length)) { FontWeight = FontWeight.Bold,
+            TextDecorations = TextDecorations.Underline });
+        block.Inlines.Add(new Run(body[(match + query.Length)..]));
+    }
 
     private async void CopyPathClick(object? sender, RoutedEventArgs e)
     {
@@ -182,8 +214,7 @@ public sealed partial class MainWindow : Window
     private void MeetingDetailsClick(object? sender, RoutedEventArgs e)
     {
         if (Model.SelectedSession is not { } row) return;
-        bool edit = sender is MenuItem { Name: "RenameMeeting" };
-        var dialog = new MeetingDetailsWindow(Model, row, WriteClipboardAsync, edit) { Icon = Icon, RequestedThemeVariant = ActualThemeVariant };
+        var dialog = new MeetingDetailsWindow(Model, row, WriteClipboardAsync, false, OpenPath) { Icon = Icon, RequestedThemeVariant = ActualThemeVariant };
         _ = dialog.ShowDialog(this);
     }
 

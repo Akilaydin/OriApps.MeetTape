@@ -22,7 +22,7 @@ public static class TestApp
         .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 }
 
-public sealed class WindowTests
+public sealed partial class WindowTests
 {
     [AvaloniaFact]
     public async Task ImportMediaIsAvailableOnlyWhileIdle()
@@ -253,8 +253,17 @@ public sealed class WindowTests
             var listRight = list.TranslatePoint(new Point(list.Bounds.Width, 0), window)!.Value.X;
             var overflowRight = overflow.TranslatePoint(new Point(overflow.Bounds.Width, 0), window)!.Value.X;
             Assert.True(overflowRight <= listRight + 1, $"The actions end at {overflowRight}, outside the list edge at {listRight}.");
+            if (transcriptMatch)
+            {
+                var excerpt = row.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Name == "SearchExcerpt");
+                Assert.True(excerpt.IsVisible);
+                Assert.Contains(excerpt.Inlines!.OfType<Avalonia.Controls.Documents.Run>(), run =>
+                    run.Text == "querymatch" && run.FontWeight == Avalonia.Media.FontWeight.Bold);
+                Assert.Equal(2, excerpt.MaxLines);
+                return;
+            }
             var preview = row.GetVisualDescendants().OfType<TextBlock>()
-                .Single(text => text.Text == Assert.Single(model.Sessions).LibraryPreview);
+                .Single(text => text.Text == Assert.Single(model.Sessions).SummaryPreview);
             Assert.Equal(2, preview.MaxLines);
             model.SetLibraryPreviewLines(lines);
             window.UpdateLayout();
@@ -269,7 +278,7 @@ public sealed class WindowTests
     }
 
     [AvaloniaFact]
-    public async Task GeneralSettingsSaveMeetingPreviewLineCount()
+    public async Task GeneralSettingsAutosaveMeetingPreviewLineCount()
     {
         using var fixture = new Fixture();
         var library = new MainViewModel();
@@ -283,10 +292,9 @@ public sealed class WindowTests
         var choice = window.FindControl<ComboBox>("LibraryPreviewLines")!;
         Assert.Equal(2, choice.SelectedItem);
         choice.SelectedItem = 6;
-        Assert.True(settings.HasUnsavedChanges);
-        Assert.Equal(2, library.LibraryPreviewLines);
-        Click(window, "SaveSettings");
-        await WaitFor(() => settings.CanSave);
+        Assert.Null(window.FindControl<Button>("SaveSettings"));
+        await WaitFor(() => !settings.IsBusy && library.LibraryPreviewLines == 6);
+        Assert.False(settings.HasUnsavedChanges);
         Assert.True(settings.Saved);
         Assert.Equal(6, library.LibraryPreviewLines);
         Assert.Equal(6, ConfigurationLoader.LoadForCapture(fixture.ConfigPath).Settings.LibraryPreviewLines);
@@ -346,7 +354,7 @@ public sealed class WindowTests
         {
             await model.RefreshAsync();
             window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
-            Click(window, "RenameMeeting");
+            Click(window, "MeetingDetails");
             var details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
             var editor = details.FindControl<MeetingTagEditor>("DetailsTagEditor")!;
             details.FindControl<TextBox>("TitleEditor")!.Text = "Unsaved rename";
@@ -366,7 +374,7 @@ public sealed class WindowTests
             Assert.Null(MeetingLibraryMetadata.Read(first.Directory).Title);
 
             window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
-            Click(window, "RenameMeeting");
+            Click(window, "MeetingDetails");
             details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
             editor = details.FindControl<MeetingTagEditor>("DetailsTagEditor")!;
             var chip = Assert.IsType<Button>(Assert.Single(editor.FindControl<WrapPanel>("TagChips")!.Children));
@@ -405,7 +413,7 @@ public sealed class WindowTests
         Click(window, "CopyMeetingPath");
         Assert.Equal(basis.Directory, copiedPath);
 
-        Click(window, "RenameMeeting");
+        Click(window, "MeetingDetails");
         var details = Assert.IsType<MeetingDetailsWindow>(Assert.Single(window.OwnedWindows));
         Assert.Equal(window.ActualThemeVariant, details.ActualThemeVariant);
         details.FindControl<TextBox>("TitleEditor")!.Text = "Renamed discussion";
@@ -429,6 +437,7 @@ public sealed class WindowTests
         model.SearchText = "QUIET SIGNAL";
         await WaitFor(() => !model.SearchingDocuments);
         Assert.StartsWith("Transcript:", Assert.Single(model.Sessions).SearchMatch);
+        Assert.Equal("All fields", model.SearchScopeLabel);
         var searchScopes = window.FindControl<Button>("MeetingSearchScopes")!;
         searchScopes.Flyout!.ShowAt(searchScopes);
         var scopeContent = Assert.IsType<StackPanel>(Assert.IsType<Flyout>(searchScopes.Flyout).Content);
@@ -438,6 +447,7 @@ public sealed class WindowTests
         searchScopes.Flyout.Hide();
         await WaitFor(() => !model.SearchingDocuments);
         Assert.False(model.SearchTranscript);
+        Assert.Equal("Title, Date, Tags, Summary", model.SearchScopeLabel);
         Assert.Empty(model.Sessions);
         model.SearchText = "delivery";
         await WaitFor(() => !model.SearchingDocuments);
@@ -448,6 +458,11 @@ public sealed class WindowTests
         Assert.Single(model.Sessions);
         model.ToggleTagFilter("Personal");
         Assert.Empty(model.Sessions);
+        Assert.Equal("0 of 1 meetings", model.LibraryCountLabel);
+        Assert.Equal(new[] { "Personal", "WORK" }, model.LibraryFilterChips.Select(chip => chip.Name));
+        model.RemoveTagFilter("personal");
+        Assert.Single(model.Sessions);
+        Assert.Equal("1 of 1 meetings", model.LibraryCountLabel);
         model.ClearTagFilters();
 
         var reopened = new MainViewModel(fake);
@@ -977,21 +992,60 @@ public sealed class WindowTests
         var window = new MainWindow { DataContext = model, WriteClipboard = text => { copied.Add(text); return Task.CompletedTask; } };
         window.Show(); await model.RefreshAsync();
         window.FindControl<ListBox>("SessionList")!.SelectedIndex = 0;
-        var copy = window.FindControl<MenuItem>("CopyMenu")!;
-        Assert.False(copy.IsEnabled);
+        var copy = window.FindControl<MenuItem>("FilesMenu")!;
+        Assert.True(copy.IsEnabled);
         File.WriteAllText(Path.Combine(fixture.SessionDirectory, "transcription.md"), "# PRIVATE fixture transcript");
         await model.RefreshAsync();
         Assert.True(copy.IsEnabled);
-        var menu = window.FindControl<ListBox>("SessionList")!.ContextMenu!;
-        menu.Open(window.FindControl<ListBox>("SessionList")!); copy.Open(); Dispatcher.UIThread.RunJobs();
         var items = copy.Items.OfType<MenuItem>().ToArray();
-        Assert.True(items[0].IsEnabled);
-        Assert.False(items[1].IsEnabled);
+        Assert.True(items[2].IsEnabled);
+        Assert.True(items[2].IsVisible);
+        Assert.False(items[3].IsVisible);
         Assert.Empty(copied);
-        items[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        items[2].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         await WaitFor(() => copied.Count == 1);
         Assert.Equal("# PRIVATE fixture transcript", copied[0]);
-        menu.Close(); Close(window, model);
+        Close(window, model);
+    }
+
+    [AvaloniaFact]
+    public async Task LibraryFilterChipsRemoveOnlyTheChosenFilterAndUpdateCount()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var row = Assert.Single(fake.Snapshot.Sessions);
+        SessionStore.Save(row.Directory, row.Data!);
+        MeetingLibraryMetadata.SaveTags(row.Directory, row.Data!.Id, ["Work"]);
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        try
+        {
+            await model.RefreshAsync();
+            var headings = window.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text).ToArray();
+            Assert.Contains("CAPTURE STATUS", headings);
+            Assert.DoesNotContain("YOUR WORKSPACE", headings);
+            Assert.DoesNotContain("Meetings, under control.", headings);
+            Assert.DoesNotContain(headings, text => text?.Contains("REVISIT", StringComparison.Ordinal) == true);
+            model.ToggleTagFilter("Work");
+            model.StatusFilter = 5; // Completed
+            Assert.Equal(new[] { "Completed ×", "Work ×" }, model.LibraryFilterChips.Select(chip => chip.Label));
+            Assert.Equal("0 of 1 meetings", model.LibraryCountLabel);
+            Button FindChip(string name)
+            {
+                window.UpdateLayout();
+                return window.GetVisualDescendants().OfType<Button>().Single(button =>
+                    button.DataContext is LibraryFilterChip chip && chip.Name == name);
+            }
+
+            FindChip("Completed").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Equal("Work ×", Assert.Single(model.LibraryFilterChips).Label);
+            Assert.Equal("1 of 1 meetings", model.LibraryCountLabel);
+            FindChip("Work").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.Empty(model.LibraryFilterChips);
+            Assert.Equal("1", model.LibraryCountLabel);
+        }
+        finally { Close(window, model); }
     }
 
     [AvaloniaFact]
@@ -1910,19 +1964,22 @@ public sealed class WindowTests
         window.Show();
         var sections = window.FindControl<TabControl>("SettingsSections")!;
         sections.SelectedItem = window.FindControl<TabItem>("ProcessingTab");
-        window.FindControl<TextBox>("ChunkDuration")!.Text = "9999";
-        Click(window, "SaveSettings"); await WaitFor(() => model.CanSave);
+        var chunk = window.FindControl<TextBox>("ChunkDuration")!;
+        chunk.Text = "9999";
+        await window.SaveFieldAsync(chunk);
         Assert.False(model.Saved); Assert.Empty(writes);
         Assert.Equal(original, File.ReadAllText(fixture.ConfigPath));
         Assert.Contains("chunkSeconds", window.FindControl<TextBlock>("SettingsMessage")!.Text);
-        window.FindControl<TextBox>("ChunkDuration")!.Text = "90";
+        chunk.Text = "90";
+        await window.SaveFieldAsync(chunk);
         sections.SelectedItem = window.FindControl<TabItem>("RecordingTab");
         window.FindControl<ComboBox>("MicrophoneChoice")!.SelectedIndex = 1;
+        await WaitFor(() => !model.IsBusy);
         sections.SelectedItem = window.FindControl<TabItem>("ApiTab");
         var key = window.FindControl<TextBox>("TranscriptionKey")!;
         Assert.Equal('●', key.PasswordChar);
         key.Text = "fixture-secret-4821";
-        Click(window, "SaveSettings"); await WaitFor(() => model.Saved);
+        Click(window, "ApplyTranscription"); await WaitFor(() => !model.IsBusy);
         Assert.Equal(2, writes.Count);
         Assert.Contains(writes, w => w.Target == EnvironmentVariableTarget.User);
         Assert.Contains(writes, w => w.Target == EnvironmentVariableTarget.Process);
