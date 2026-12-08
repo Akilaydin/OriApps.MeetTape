@@ -87,13 +87,39 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public bool IsLocalTranscription => SelectedTranscriptionMode?.Value is TranscriptionMode.Local or TranscriptionMode.LocalBatch;
     public bool IsCloudTranscription => !IsLocalTranscription;
     public bool RequiresModeSwitchConfirmation => SelectedTranscriptionMode.Value != originalTranscriptionMode;
-    public string LocalModelPath { get; set; } = "";
+    private string localModelPath = "";
+    public string LocalModelPath
+    {
+        get => localModelPath;
+        set
+        {
+            if (localModelPath == value) return;
+            localModelPath = value ?? "";
+            Changed();
+        }
+    }
     public string LocalRunnerPath { get; set; } = "transcribe-cli.exe";
     public string LocalLanguage { get; set; } = "ru";
     public string LocalThreads { get; set; } = "4";
     private CancellationTokenSource? modelDownload;
     public bool IsDownloadingModel => modelDownload is not null;
-    public string ModelDownloadStatus { get; private set; } = "Choose an existing GGUF model or download Parakeet Ultra (525 MiB).";
+    internal sealed record CatalogModel(string Name, string FileName, string Repository, string Revision, long Size, string Sha256)
+    {
+        public string Url => $"https://huggingface.co/handy-computer/{Repository}/resolve/{Revision}/{FileName}";
+    }
+    internal static readonly CatalogModel GigaAm = new("GigaAM-v4 RNN-T Q8_0", "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+        "gigaam-v4-e2e-rnnt-gguf", "442d9ac7b0e71f6db48ad8021600a51bf48509c8", 255_076_352,
+        "DEBD6179B9948BEBA5C60C0944285E577F732610DD50DEE1233884E4B46E3E29");
+    internal static readonly CatalogModel Parakeet = new("Parakeet Ultra Q5_K_M", "parakeet-ultra-Q5_K_M.gguf",
+        "parakeet-ultra-gguf", "a1539be1b849ea7463b88343e5277b373d0c4ea9", 549_800_864,
+        "F6E3D8172547A3BB468E92FF395696E6D2E0371A9E52690A27741B4E8561C997");
+    private CatalogModel? activeDownload;
+    private static string ModelDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MeetTape", "Models");
+    public string GigaAmStatus => CatalogStatus(GigaAm);
+    public string ParakeetStatus => CatalogStatus(Parakeet);
+    public string GigaAmAction => CatalogAction(GigaAm);
+    public string ParakeetAction => CatalogAction(Parakeet);
+    public string ModelDownloadStatus { get; private set; } = "Select a catalog model or browse for a custom GGUF.";
     public string SummaryEndpoint { get; set; }
     public string SummaryModel { get; set; }
     public string SummaryPrompt { get; set; }
@@ -183,44 +209,58 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     internal void ReportModelPickerError() => SetModelDownloadStatus("Cannot select a local GGUF model. Retry or enter its path manually.");
     public void CancelModelDownload() => modelDownload?.Cancel();
 
-    public async Task DownloadParakeetAsync()
+    private static string CatalogPath(CatalogModel model) => Path.Combine(ModelDirectory, model.FileName);
+
+    private bool IsSelected(string path)
+    {
+        if (string.IsNullOrWhiteSpace(LocalModelPath)) return false;
+        try { return string.Equals(Path.GetFullPath(LocalModelPath, Path.GetDirectoryName(ConfigurationPath)!), path, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return false; }
+    }
+
+    private static long? ModelSize(string path)
+    {
+        try { return File.Exists(path) ? new FileInfo(path).Length : null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    private string CatalogStatus(CatalogModel model)
+    {
+        string target = CatalogPath(model);
+        string state = activeDownload == model ? "Working…" :
+            ModelSize(target) == model.Size ? (IsSelected(target) ? "Selected" : "Downloaded") : "Not downloaded";
+        return $"{model.Size / 1048576d:0} MiB · {state}";
+    }
+
+    private string CatalogAction(CatalogModel model) => ModelSize(CatalogPath(model)) == model.Size ? "Select" : "Download";
+
+    public string CustomModelStatus
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(LocalModelPath) || IsSelected(CatalogPath(GigaAm)) || IsSelected(CatalogPath(Parakeet)))
+                return "Browse or enter an existing GGUF path.";
+            try
+            {
+                string path = Path.GetFullPath(LocalModelPath, Path.GetDirectoryName(ConfigurationPath)!);
+                return ModelSize(path) is long size ? $"{size / 1048576d:0} MiB · Selected" : "File not found";
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException) { return "Invalid path"; }
+        }
+    }
+
+    internal async Task DownloadModelAsync(CatalogModel model)
     {
         if (modelDownload is not null) return;
         using var cancel = new CancellationTokenSource();
         modelDownload = cancel;
+        activeDownload = model;
         Changed();
-        string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MeetTape", "Models");
-        string target = Path.Combine(directory, "parakeet-ultra-Q5_K_M.gguf");
-        string temporary = target + ".part";
         try
         {
-            Directory.CreateDirectory(directory);
-            const long expectedSize = 549_800_864;
-            const string sha256 = "F6E3D8172547A3BB468E92FF395696E6D2E0371A9E52690A27741B4E8561C997";
-            bool validExisting = false;
-            if (File.Exists(target) && new FileInfo(target).Length == expectedSize)
-            {
-                await using var existing = File.OpenRead(target);
-                validExisting = Convert.ToHexString(await SHA256.HashDataAsync(existing, cancel.Token)) == sha256;
-            }
-            if (validExisting)
-            {
-                LocalModelPath = target;
-                ModelDownloadStatus = "Verified existing Parakeet Ultra model.";
-                return;
-            }
             using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-            await using (var output = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None, 81920, true))
-            {
-                await DownloadModelContentAsync(client, output, expectedSize, TimeSpan.FromSeconds(60),
-                    percent => SetModelDownloadStatus($"Downloading Parakeet Ultra: {percent}%"), cancel.Token);
-            }
-            await using (var input = File.OpenRead(temporary))
-                if (Convert.ToHexString(await SHA256.HashDataAsync(input, cancel.Token)) != sha256)
-                    throw new InvalidDataException("Model checksum verification failed.");
-            File.Move(temporary, target, overwrite: true);
-            LocalModelPath = target;
-            ModelDownloadStatus = "Parakeet Ultra downloaded and verified. Apply transcription settings to use it.";
+            LocalModelPath = await EnsureModelAsync(model, ModelDirectory, client, SetModelDownloadStatus, cancel.Token);
+            ModelDownloadStatus = $"{model.Name} verified. Apply transcription settings to use it.";
         }
         catch (OperationCanceledException) { ModelDownloadStatus = "Model download canceled."; }
         catch (TimeoutException) { ModelDownloadStatus = "Model download timed out. Retry or choose an existing model."; }
@@ -228,11 +268,49 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         { ModelDownloadStatus = "Model download failed: " + ex.GetType().Name + ". Retry or choose an existing model."; }
         finally
         {
+            modelDownload = null;
+            activeDownload = null;
+            Changed();
+        }
+    }
+
+    internal static async Task<string> EnsureModelAsync(CatalogModel model, string directory, HttpClient client,
+        Action<string> status, CancellationToken token)
+    {
+        Directory.CreateDirectory(directory);
+        string target = Path.Combine(directory, model.FileName);
+        status($"Checking {model.Name}…");
+        if (File.Exists(target) && new FileInfo(target).Length == model.Size)
+        {
+            await using var existing = File.OpenRead(target);
+            if (Convert.ToHexString(await SHA256.HashDataAsync(existing, token)) == model.Sha256)
+            {
+                token.ThrowIfCancellationRequested();
+                return target;
+            }
+        }
+
+        string temporary = target + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
+        {
+            await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true))
+            {
+                await DownloadModelContentAsync(client, output, model.Size, TimeSpan.FromSeconds(60),
+                    percent => status($"Downloading {model.Name}: {percent}%"), token, model.Url);
+            }
+            status($"Verifying {model.Name} SHA-256…");
+            await using (var input = File.OpenRead(temporary))
+                if (Convert.ToHexString(await SHA256.HashDataAsync(input, token)) != model.Sha256)
+                    throw new InvalidDataException("Model checksum verification failed.");
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, target, overwrite: true);
+            return target;
+        }
+        finally
+        {
             try { if (File.Exists(temporary)) File.Delete(temporary); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             { AppDiagnostics.Error("settings", "Remove partial model download", ex); }
-            modelDownload = null;
-            Changed();
         }
     }
 
@@ -244,18 +322,18 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     }
 
     internal static async Task DownloadModelContentAsync(HttpClient client, Stream output, long expectedSize,
-        TimeSpan idleTimeout, Action<int> progress, CancellationToken token)
+        TimeSpan idleTimeout, Action<int> progress, CancellationToken token, string? url = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             deadline.CancelAfter(idleTimeout);
             using var response = await client.GetAsync(
-                "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/main/parakeet-ultra-Q5_K_M.gguf",
+                url ?? Parakeet.Url,
                 HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is { } length && length != expectedSize)
-                throw new InvalidDataException("Unexpected Parakeet model size. No model was installed.");
+                throw new InvalidDataException("Unexpected model size. No model was installed.");
             await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             byte[] buffer = new byte[81920];

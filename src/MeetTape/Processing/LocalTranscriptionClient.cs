@@ -342,7 +342,49 @@ internal sealed class LocalTranscriptionClient
                 throw new InvalidDataException("Local transcription returned invalid timestamps without recoverable speech.");
         }
         if (text.Length == 0) return ChatApiClient.NoSpeechMarker;
+        if (value.TryGetProperty("tokens", out var tokens) && tokens.ValueKind == JsonValueKind.Array
+            && FormatTokenTimestamps(tokens, text, source, duration) is { } timed)
+            return timed;
         return $"[{Timestamp(ownStart)}] {source}: {text}";
+    }
+
+    // GigaAM emits SentencePiece token times rather than segment rows. Keep
+    // readable phrases, using actual token starts rather than invented times.
+    // If tokens cannot reproduce the authoritative transcript, preserve all
+    // speech through the existing coarse timestamp fallback.
+    private static string? FormatTokenTimestamps(JsonElement tokens, string text, string source, double duration)
+    {
+        var phrases = new List<(long Start, string Text)>();
+        var phrase = new StringBuilder();
+        long start = 0, priorStart = -1, priorEnd = -1;
+        foreach (var token in tokens.EnumerateArray())
+        {
+            if (token.ValueKind != JsonValueKind.Object
+                || !token.TryGetProperty("t0_ms", out var t0) || t0.ValueKind != JsonValueKind.Number
+                || !t0.TryGetInt64(out long ms) || ms < 0 || ms < priorStart
+                || !token.TryGetProperty("t1_ms", out var t1) || t1.ValueKind != JsonValueKind.Number
+                || !t1.TryGetInt64(out long end) || end < ms || end > (duration + 1) * 1000
+                || !token.TryGetProperty("text", out var body) || body.ValueKind != JsonValueKind.String)
+                return null;
+            string piece = body.GetString()!.Replace('▁', ' ');
+            if (piece.Length == 0) continue;
+            if (phrase.Length > 0 && char.IsWhiteSpace(piece[0])
+                && (phrase[^1] is '.' or '!' or '?' || ms - priorEnd >= 1000 || ms - start >= 15000))
+            {
+                phrases.Add((start, TranscriptAssembler.FlattenAsrSpeech(phrase.ToString())));
+                phrase.Clear();
+            }
+            if (phrase.Length == 0) start = ms;
+            phrase.Append(piece);
+            priorStart = ms;
+            priorEnd = end;
+        }
+        if (phrase.Length > 0)
+            phrases.Add((start, TranscriptAssembler.FlattenAsrSpeech(phrase.ToString())));
+        if (phrases.Count == 0 || phrases.Any(p => p.Text.Length == 0)
+            || string.Join(' ', phrases.Select(p => p.Text)) != text)
+            return null;
+        return string.Join('\n', phrases.Select(p => $"[{Timestamp(p.Start / 1000d)}] {source}: {p.Text}"));
     }
 
     private static string Timestamp(double seconds)

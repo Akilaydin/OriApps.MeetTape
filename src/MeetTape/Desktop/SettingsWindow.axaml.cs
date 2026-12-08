@@ -461,7 +461,9 @@ public sealed partial class SettingsWindow : Window
         return file is null ? null : file.TryGetLocalPath() ?? throw new IOException("Selection is not a local path.");
     }
     private async void DownloadLocalModelClick(object? sender, RoutedEventArgs e) =>
-        await ((SettingsViewModel)DataContext!).DownloadParakeetAsync();
+        await ((SettingsViewModel)DataContext!).DownloadModelAsync(SettingsViewModel.Parakeet);
+    private async void DownloadGigaAmClick(object? sender, RoutedEventArgs e) =>
+        await ((SettingsViewModel)DataContext!).DownloadModelAsync(SettingsViewModel.GigaAm);
     private void CancelModelDownloadClick(object? sender, RoutedEventArgs e) =>
         ((SettingsViewModel)DataContext!).CancelModelDownload();
     private void LoadSummaryPromptClick(object? sender, RoutedEventArgs e) => ((SettingsViewModel)DataContext!).LoadSummaryPrompt();

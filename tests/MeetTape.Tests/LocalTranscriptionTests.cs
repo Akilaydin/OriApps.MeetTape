@@ -21,6 +21,30 @@ public sealed class LocalTranscriptionTests : IDisposable
             LocalTranscriptionClient.FormatJsonl(json, "Them", 10, 2));
     }
 
+    [Fact]
+    public void GigaAmTokenTimesAreGroupedIntoReadablePhrases()
+    {
+        const string json = """
+            {"text":"Важно различать глаголы. Да!","tokens":[
+              {"t0_ms":1160,"t1_ms":1200,"text":"▁В"},
+              {"t0_ms":1240,"t1_ms":1280,"text":"ажно"},
+              {"t0_ms":1560,"t1_ms":1600,"text":"▁различать"},
+              {"t0_ms":2080,"t1_ms":2120,"text":"▁глаголы"},
+              {"t0_ms":2400,"t1_ms":2440,"text":"."},
+              {"t0_ms":3200,"t1_ms":3240,"text":"▁Да"},
+              {"t0_ms":3400,"t1_ms":3440,"text":"!"}]}
+            """;
+        string response = json.ReplaceLineEndings("");
+        Assert.Equal("[00:01.16] Them: Важно различать глаголы.\n[00:03.20] Them: Да!",
+            LocalTranscriptionClient.FormatJsonl(response, "Them", 5, 0));
+    }
+
+    [Theory]
+    [InlineData("{\"text\":\"Real speech.\",\"tokens\":[{\"t0_ms\":1000,\"t1_ms\":1200,\"text\":\"Wrong\"}]}")]
+    [InlineData("{\"text\":\"Real speech.\",\"tokens\":[{\"t0_ms\":9000,\"t1_ms\":12000,\"text\":\"Real speech.\"}]}")]
+    public void InvalidTokenTimingOrTextPreservesFullSpeech(string json)
+        => Assert.Equal("[00:02] Me: Real speech.", LocalTranscriptionClient.FormatJsonl(json, "Me", 10, 2));
+
     [Theory]
     [InlineData("{\"text\":\"  Привет,   коллеги. \"}", "[00:02] Me: Привет, коллеги.")]
     [InlineData("{\"text\":\"\",\"segments\":[]}", "[NO_SPEECH]")]

@@ -4,6 +4,7 @@ using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Security.Cryptography;
 
 namespace MeetTape.UiTests;
 
@@ -51,6 +52,53 @@ public sealed class SettingsTests : IDisposable
             TimeSpan.FromSeconds(5), progress.Add, TestContext.Current.CancellationToken);
         Assert.Equal(bytes, output.ToArray());
         Assert.Equal(Enumerable.Range(0, 101), progress);
+    }
+
+    [Fact]
+    public async Task CatalogDownloadVerifiesAndReusesExistingWeightsWithoutNetwork()
+    {
+        byte[] bytes = [1, 2, 3, 4];
+        var catalog = SettingsViewModel.GigaAm with { Size = bytes.Length, Sha256 = Convert.ToHexString(SHA256.HashData(bytes)) };
+        string directory = Path.Combine(root, "models");
+        int requests = 0;
+        using var handler = new ModelDownloadHandler(_ =>
+        {
+            requests++;
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) });
+        });
+        using var http = new HttpClient(handler);
+        string path = await SettingsViewModel.EnsureModelAsync(catalog, directory, http, _ => { }, TestContext.Current.CancellationToken);
+        Assert.Equal(bytes, File.ReadAllBytes(path));
+        Assert.Equal(path, await SettingsViewModel.EnsureModelAsync(catalog, directory, http, _ => { }, TestContext.Current.CancellationToken));
+        Assert.Equal(1, requests);
+        Assert.Single(Directory.GetFiles(directory));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedCatalogDownloadKeepsExistingFileAndRemovesPartial(bool cancel)
+    {
+        byte[] old = [1, 2, 3, 4];
+        var catalog = SettingsViewModel.GigaAm with { Size = old.Length, Sha256 = Convert.ToHexString(SHA256.HashData(new byte[4])) };
+        string directory = Path.Combine(root, "models");
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, catalog.FileName);
+        File.WriteAllBytes(path, old);
+        using var handler = new ModelDownloadHandler(_ => Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(new byte[] { 4, 3, 2, 1 })
+        }));
+        using var http = new HttpClient(handler);
+        using var stop = new CancellationTokenSource();
+        Task<string> Download() => SettingsViewModel.EnsureModelAsync(catalog, directory, http, status =>
+        {
+            if (cancel && status.StartsWith("Downloading", StringComparison.Ordinal)) stop.Cancel();
+        }, stop.Token);
+        if (cancel) await Assert.ThrowsAnyAsync<OperationCanceledException>(Download);
+        else await Assert.ThrowsAsync<InvalidDataException>(Download);
+        Assert.Equal(old, File.ReadAllBytes(path));
+        Assert.Single(Directory.GetFiles(directory));
     }
 
     [Theory]
