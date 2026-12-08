@@ -5,7 +5,7 @@ index 2d084d7..1a5a44e 100644
 @@ -98,6 +98,31 @@ std::string segments_json(const transcribe_session * ctx) {
      return out;
  }
-
+ 
 +// Some models (GigaAM) expose token timestamps but no segment rows.
 +// Preserve their timing in serial batch JSONL without changing existing
 +// segment-bearing responses or the single-file CLI output.
