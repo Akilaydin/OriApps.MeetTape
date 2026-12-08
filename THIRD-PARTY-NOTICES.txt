@@ -1,9 +1,9 @@
 MeetTape Third-Party Notices
 
-transcribe.cpp v0.4.1 (handy-computer/transcribe.cpp), bundled as the offline
+transcribe.cpp v0.6.0 (handy-computer/transcribe.cpp), bundled as the offline
 transcribe-cli.exe engine, is licensed under MIT.
-Source: https://github.com/handy-computer/transcribe.cpp/tree/v0.4.1
-The ggml and bundled native components have their own license notices.
+Source: https://github.com/handy-computer/transcribe.cpp/tree/v0.6.0
+MeetTape applies a small batch JSONL token-timestamp compatibility patch to the pinned source. The ggml and bundled native components have their own license notices.
 Full applicable license texts are shipped next to the executable as
 transcribe-LICENSE.txt, ggml-LICENSE.txt, miniz-LICENSE.txt and
 silero-vad-LICENSE.txt. ASR model weights are NOT bundled and are obtained
