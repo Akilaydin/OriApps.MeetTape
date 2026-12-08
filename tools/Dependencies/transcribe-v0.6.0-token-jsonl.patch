@@ -1,0 +1,44 @@
+diff --git a/examples/cli/asr.cpp b/examples/cli/asr.cpp
+index 2d084d7..1a5a44e 100644
+--- a/examples/cli/asr.cpp
++++ b/examples/cli/asr.cpp
+@@ -98,6 +98,31 @@ std::string segments_json(const transcribe_session * ctx) {
+     return out;
+ }
+
++// Some models (GigaAM) expose token timestamps but no segment rows.
++// Preserve their timing in serial batch JSONL without changing existing
++// segment-bearing responses or the single-file CLI output.
++std::string token_timestamps_json(const transcribe_session * ctx) {
++    if (transcribe_returned_timestamp_kind(ctx) != TRANSCRIBE_TIMESTAMPS_TOKEN ||
++        transcribe_n_tokens(ctx) <= 0) {
++        return {};
++    }
++    std::string out = ",\"tokens\":[";
++    for (int i = 0; i < transcribe_n_tokens(ctx); ++i) {
++        struct transcribe_token tok;
++        transcribe_token_init(&tok);
++        (void) transcribe_get_token(ctx, i, &tok);
++        if (i > 0) out += ",";
++        char head[128];
++        std::snprintf(head, sizeof(head), "{\"t0_ms\":%lld,\"t1_ms\":%lld,\"text\":\"",
++                      static_cast<long long>(tok.t0_ms), static_cast<long long>(tok.t1_ms));
++        out += head;
++        out += json_escape(tok.text);
++        out += "\"}";
++    }
++    out += "]";
++    return out;
++}
++
+ // Batch variant: segments JSON for utterance `i` of a transcribe_run_batch
+ // result, using the indexed transcribe_batch_* accessors.
+ std::string batch_segments_json(const transcribe_session * ctx, int i) {
+@@ -619,6 +644,7 @@ int run_asr_batch(const cli_args & args, std::ofstream * output) {
+                 (void) transcribe_get_timings(ctx, &tm);
+                 const std::string escaped  = json_escape(text);
+                 std::string       segments = segments_json(ctx);
++                if (segments.empty()) segments = token_timestamps_json(ctx);
+                 segments += speakers_json(ctx);
+                 segments += raw_text_json(transcribe_raw_text(ctx), text);
+                 std::string err_field;
