@@ -12,6 +12,7 @@ public enum TrimDecision { Accept, Skip, Manual }
 public sealed record DesktopSnapshot(CaptureStatus Capture, IReadOnlyList<StoredSession> Sessions,
     string? PreparationDirectory, TrimSuggestion? Suggestion, bool Preparing, string? AwaitingTitleDirectory)
 {
+    internal string? ObsidianExportFolder { get; init; }
     public bool SummaryEnabled { get; init; }
     internal SessionRow[]? LibraryRows { get; init; }
 }
@@ -21,6 +22,7 @@ public interface IDesktopController
     event Action<OperationNotice>? Notice;
     event Action<CaptureStatus>? RecordingChanged;
     Task<DesktopSnapshot> ReadAsync();
+    internal Task<DesktopSnapshot> ReadForExportAsync() => ReadAsync();
     Task StartAsync();
     Task ImportMediaAsync(string path);
     Task<string?> StopAsync();
@@ -130,11 +132,19 @@ public sealed class DesktopController : IDesktopController
         preview?.Dispose();
     }
 
+    private DesktopSnapshot ReadSnapshot() => new(capture.Status,
+            jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
+            !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle))
+        {
+            SummaryEnabled = config.Settings.Stages.Summary,
+            ObsidianExportFolder = config.ObsidianExportFolder
+        };
+
+    Task<DesktopSnapshot> IDesktopController.ReadForExportAsync() => Task.Run(ReadSnapshot);
+
     public Task<DesktopSnapshot> ReadAsync() => Task.Run(() =>
     {
-        var current = new DesktopSnapshot(capture.Status,
-            jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
-            !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle)) { SummaryEnabled = config.Settings.Stages.Summary };
+        var current = ReadSnapshot();
         return current with { LibraryRows = SessionRow.Project(current, libraryDocuments) };
     });
 

@@ -388,6 +388,65 @@ public sealed partial class WindowTests
     }
 
     [AvaloniaFact]
+    public async Task ExportAllKeepsCaptureControlsAndShutdownAvailable()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        await model.RefreshAsync();
+        await model.ToggleAsync();
+        Assert.True(model.IsRecording);
+        fake.ExportRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task exporting = model.ExportAllAsync();
+        Assert.False(window.FindControl<Button>("ExportAll")!.IsEnabled);
+        Assert.True(model.CanRecord);
+        Assert.True(model.CanMuteMe);
+        await model.ExportAllAsync();
+        Assert.Equal(1, fake.ExportReads);
+        await model.ToggleMeMuteAsync();
+        Assert.True(fake.Snapshot.Capture.MeMuted);
+        await model.ToggleFromHotkeyAsync();
+        Assert.Equal(1, fake.Stops);
+        Assert.True(await model.ShutdownAsync());
+        Assert.Equal(1, fake.Shutdowns);
+        fake.ExportRead.SetResult(fake.Snapshot);
+        await exporting;
+        Assert.Empty(model.InfoText);
+        window.Close();
+    }
+
+    [AvaloniaFact]
+    public async Task ExportAllIncludesMeetingsHiddenBySearchWithoutAutomaticExport()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var basis = fake.Snapshot.Sessions[0];
+        var ready = basis with { Data = Published(basis.Data!) };
+        SessionStore.Save(ready.Directory, ready.Data!);
+        File.WriteAllText(Path.Combine(ready.Directory, "transcription.md"), "Hello");
+        fake.Snapshot = fake.Snapshot with { Sessions = [ready] };
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        await model.RefreshAsync();
+        model.SearchText = "unmatched query";
+        await WaitFor(() => !model.SearchingDocuments);
+        Assert.Empty(model.Sessions);
+        Click(window, "ExportAll");
+        await WaitFor(() => model.InfoText.Contains("Settings") && model.CanRecord);
+        string folder = Path.Combine(fixture.Root, "vault");
+        fake.Snapshot = fake.Snapshot with { ObsidianExportFolder = folder };
+        Click(window, "ExportAll");
+        await WaitFor(() => model.InfoText.Contains("Exported: 1") && model.CanRecord);
+        Assert.Single(Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories));
+        await model.ExportAllAsync();
+        Assert.Contains("Exported: 0 · Skipped: 1 · Failed: 0", model.InfoText);
+        window.Close();
+    }
+
+    [AvaloniaFact]
     public async Task LibraryEditsStayWithTheOriginalFolderAndSearchRespectsScope()
     {
         using var fixture = new Fixture();
@@ -2253,6 +2312,13 @@ public sealed partial class WindowTests
                 [new(fixture.SessionDirectory, data, true, true, null)], null, null, false, null) { SummaryEnabled = true };
         }
         public Task<DesktopSnapshot> ReadAsync() => Task.FromResult(Snapshot);
+        public TaskCompletionSource<DesktopSnapshot>? ExportRead;
+        public int ExportReads;
+        Task<DesktopSnapshot> IDesktopController.ReadForExportAsync()
+        {
+            ExportReads++;
+            return ExportRead?.Task ?? ReadAsync();
+        }
         public string? ImportedPath;
         public async Task ImportMediaAsync(string path)
         {
