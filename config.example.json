@@ -1,5 +1,7 @@
 {
   "meetingsRoot": "Meetings",
+  "obsidianExportFolder": "",
+  "autoExportToObsidian": false,
   "capture": {
     "microphoneDeviceId": null,
     "microphoneMode": "windowsDefault",

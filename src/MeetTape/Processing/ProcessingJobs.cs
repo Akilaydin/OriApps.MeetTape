@@ -469,11 +469,13 @@ public sealed class ProcessingJobs : IDisposable
                     data = Update(data with { Retry = null, Error = null }, stage, StageState.Completed);
                     Report($"Job {data.Id}: requested summary.md saved.", NoticeKind.Information, data.Id);
                 }
-                SessionStore.Save(directory, data with { JobState = JobState.Completed });
+                data = data with { JobState = JobState.Completed };
+                SessionStore.Save(directory, data);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 SavePause(directory, data, stage, StageState.Pending, "Processing deferred for capture/exit; saved chunks retained.", permanent: false);
+                return;
             }
             catch (Exception ex) when (ex is ChatApiException or InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException
                 || ex is InvalidOperationException and not AudioPreparationShutdownException)
@@ -482,7 +484,13 @@ public sealed class ProcessingJobs : IDisposable
                 lock (sessionGate) blocked.Add(directory);
                 SavePause(directory, data, stage, StageState.Paused,
                     AppDiagnostics.UserMessage(ex, "Processing paused; check selected audio, saved chunks, FFmpeg, metadata and filesystem."), permanent: true);
+                return;
             }
+
+            var latest = config;
+            if (latest.Settings.AutoExportToObsidian && latest.ObsidianExportFolder is { } folder
+                && ObsidianExport.Write(folder, directory, data) == ExportResult.Failed)
+                Report("Meeting saved. Obsidian export failed. Check the folder and retry with Export All.", NoticeKind.Warning);
         }
     }
 
