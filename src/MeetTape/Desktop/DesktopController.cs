@@ -12,6 +12,7 @@ public enum TrimDecision { Accept, Skip, Manual }
 public sealed record DesktopSnapshot(CaptureStatus Capture, IReadOnlyList<StoredSession> Sessions,
     string? PreparationDirectory, TrimSuggestion? Suggestion, bool Preparing, string? AwaitingTitleDirectory)
 {
+    internal string? ObsidianExportFolder { get; init; }
     public bool SummaryEnabled { get; init; }
     internal SessionRow[]? LibraryRows { get; init; }
 }
@@ -134,7 +135,11 @@ public sealed class DesktopController : IDesktopController
     {
         var current = new DesktopSnapshot(capture.Status,
             jobs.MeetingsRoots.SelectMany(root => SessionStore.Discover(root)).ToArray(), preparation.SelectedDirectory, preparation.Suggestion,
-            !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle)) { SummaryEnabled = config.Settings.Stages.Summary };
+            !preparation.Completion.IsCompleted, Volatile.Read(ref awaitingTitle))
+        {
+            SummaryEnabled = config.Settings.Stages.Summary,
+            ObsidianExportFolder = config.ObsidianExportFolder
+        };
         return current with { LibraryRows = SessionRow.Project(current, libraryDocuments) };
     });
 

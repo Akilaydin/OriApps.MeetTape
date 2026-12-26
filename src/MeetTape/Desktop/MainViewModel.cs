@@ -869,6 +869,21 @@ public sealed class MainViewModel : INotifyPropertyChanged
         });
     }
 
+    public Task ExportAllAsync() => ExecuteAsync(async () =>
+    {
+        var library = await controller!.ReadAsync();
+        if (library.ObsidianExportFolder is not { } folder)
+        {
+            SetInfo("Choose an Obsidian export folder in Settings → General first.");
+            return;
+        }
+
+        SetInfoNotice("Exporting meetings to Obsidian…", autoDismiss: false);
+        Changed();
+        var result = await Task.Run(() => ObsidianExport.All(folder, library.Sessions));
+        SetInfo($"Exported: {result.Exported} · Skipped: {result.Skipped} · Failed: {result.Failed}");
+    });
+
     public Task ImportMediaAsync(string path) => CanImportMedia ? ExecuteAsync(() => controller!.ImportMediaAsync(path), isImport: true) : Task.CompletedTask;
 
     public Task ExecuteAsync(Func<Task> action) => ExecuteAsync(action, isImport: false);

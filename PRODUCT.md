@@ -80,6 +80,12 @@ For completed transcription/assembly, Summary uses the published Markdown verifi
 
 Successful Summary results are checkpointed before publication. Repeated requests retain existing output; missing output can be restored from its checkpoint without another API request.
 
+## Obsidian export
+
+General settings offer a separate export folder and an opt-in automatic export switch. An empty path disables all writes. A successful recording or import processing job exports only after the transcript and any requested Summary are saved. Export failures leave processing complete. Enabling automatic export does not backfill the library.
+
+Export All includes every available meeting regardless of filters or automatic export settings. It skips unfinished meetings and existing paths, continues after individual failures and reports counts. Notes use the local start date, time and display name. YAML metadata precedes the title, optional Summary and full Transcript. Export neither copies audio nor calls an AI service.
+
 ## Files and saved progress
 
 Each recording has a unique folder and stable session ID under `meetingsRoot`:

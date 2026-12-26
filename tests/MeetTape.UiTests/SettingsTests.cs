@@ -192,6 +192,21 @@ public sealed class SettingsTests : IDisposable
         var reopened = Model();
         Assert.Equal(newMeetings, reopened.MeetingsRoot);
         Assert.Equal(newFfmpeg, reopened.FfmpegPath);
+        Assert.False(reopened.AutoExportToObsidian);
+        chosen = Directory.CreateDirectory(Path.Combine(root, "vault")).FullName;
+        Click("BrowseObsidianFolder");
+        await Idle();
+        var automatic = window.FindControl<CheckBox>("AutoExportToObsidian")!;
+        foreach (bool enabled in new[] { true, false })
+        {
+            automatic.IsChecked = enabled;
+            automatic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Idle();
+            var saved = Model();
+            Assert.Equal(enabled, saved.AutoExportToObsidian);
+            Assert.Equal(chosen, saved.ObsidianExportFolder);
+            Assert.Equal(newMeetings, saved.MeetingsRoot);
+        }
 
         var startup = window.FindControl<CheckBox>("RunAtStartup")!;
         startup.IsChecked = true;
