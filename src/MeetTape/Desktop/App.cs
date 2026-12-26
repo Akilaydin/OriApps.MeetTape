@@ -32,6 +32,7 @@ public sealed class App : Application
     private NativeMenuItem? status;
     private NativeMenuItem? processingStatus;
     private bool allowShutdown;
+    private bool hideAfterStartup;
     private bool openingSettings;
     private bool initialized;
     private bool initializingController;
@@ -81,13 +82,13 @@ public sealed class App : Application
             window.OpenSettings = OpenSettingsAsync;
             window.ExitApplication = ExitAsync;
             window.UpdateApplication = UpdateAsync;
-            window.Opened += async (_, _) =>
+            AttachWindowStartup(window, StartInTray, async () =>
             {
                 InitializeTaskbar();
                 await InitializeAsync();
                 if (!Smoke && StartupError is null) InitializeHotkey();
-                if (StartInTray && controller is not null) window.Hide();
-            };
+                return controller is not null;
+            });
             Instance?.Listen(() => Dispatcher.UIThread.Post(() => { if (!allowShutdown) ShowWindow(); }));
             var menu = new NativeMenu();
             status = new NativeMenuItem(model.CaptureText) { IsEnabled = false };
@@ -501,8 +502,23 @@ public sealed class App : Application
         }
     }
 
-    private void ShowWindow()
+    internal void AttachWindowStartup(MainWindow mainWindow, bool startInTray, Func<Task<bool>> initialize)
     {
+        window = mainWindow;
+        hideAfterStartup = startInTray;
+        mainWindow.Opened += async (_, _) =>
+        {
+            bool ready = await initialize();
+            if (!hideAfterStartup) return;
+            hideAfterStartup = false;
+            if (ready && !allowShutdown) mainWindow.Hide();
+        };
+    }
+
+    internal void ShowWindow()
+    {
+        // An explicit activation wins over a pending startup hide, even during initialization.
+        hideAfterStartup = false;
         window!.ShowInTaskbar = true;
         window.Show(); window.WindowState = WindowState.Normal; window.Activate();
     }
