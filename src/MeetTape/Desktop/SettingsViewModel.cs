@@ -468,6 +468,13 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             if (Includes(Setting.MeetingsRoot) && !all && !Directory.Exists(Path.GetFullPath(MeetingsRoot.Trim(), Path.GetDirectoryName(ConfigurationPath)!)))
                 throw new InvalidDataException("Meetings folder does not exist. Choose an existing folder.");
             Store(Setting.MeetingsRoot, json, "meetingsRoot", MeetingsRoot.Trim());
+            if (Includes(Setting.ObsidianExportFolder) && !string.IsNullOrWhiteSpace(ObsidianExportFolder))
+            {
+                string path = ObsidianExportFolder.Trim();
+                if (path[Path.GetPathRoot(path)!.Length..].IndexOfAny(['<', '>', '"', '|', '?', '*', ':']) >= 0
+                    || path.Any(char.IsControl))
+                    throw new InvalidDataException("Obsidian export folder contains invalid Windows path characters.");
+            }
             Store(Setting.ObsidianExportFolder, json, "obsidianExportFolder", ObsidianExportFolder.Trim(), ObsidianExportFolder.Trim().Length == 0);
             Store(Setting.AutoExportToObsidian, json, "autoExportToObsidian", AutoExportToObsidian, !AutoExportToObsidian);
             Store(Setting.LibraryPreviewLines, json, "libraryPreviewLines", LibraryPreviewLines,

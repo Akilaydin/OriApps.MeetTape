@@ -149,6 +149,22 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task ObsidianFolderRejectsInvalidInputBeforeSaving()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model };
+        window.Show();
+        var original = File.ReadAllText(ConfigPath);
+        var field = window.FindControl<TextBox>("ObsidianFolder")!;
+        field.Text = "notes|broken";
+        await window.SaveFieldAsync(field);
+        Assert.Contains("invalid Windows path", model.Message);
+        Assert.Equal(original, File.ReadAllText(ConfigPath));
+        window.ConfirmDiscard = () => Task.FromResult(true);
+        window.Close();
+    }
+
+    [AvaloniaFact]
     public async Task GeneralPickersPersistValidChoicesAndKeepSavedPathsAfterCancelOrInvalidInput()
     {
         var config = JsonNode.Parse(File.ReadAllText(ConfigPath))!;

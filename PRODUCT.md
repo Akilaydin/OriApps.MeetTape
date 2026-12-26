@@ -84,7 +84,7 @@ Successful Summary results are checkpointed before publication. Repeated request
 
 General settings offer a separate export folder and an opt-in automatic export switch. An empty path disables all writes. A successful recording or import processing job exports only after the transcript and any requested Summary are saved. Export failures leave processing complete. Enabling automatic export does not backfill the library.
 
-Export All includes every available meeting regardless of filters or automatic export settings. It skips unfinished meetings and existing paths, continues after individual failures and reports counts. Notes use the local start date, time and display name. YAML metadata precedes the title, optional Summary and full Transcript. Export neither copies audio nor calls an AI service.
+Export All includes every available meeting regardless of filters or automatic export settings. It skips unfinished meetings and existing paths, counts unreadable manifests as failures, continues after individual failures and reports counts. Recording controls remain available during export. Notes use the local start date, time and display name. YAML metadata precedes the title, optional Summary and full Transcript. Export neither copies audio nor calls an AI service.
 
 ## Files and saved progress
 

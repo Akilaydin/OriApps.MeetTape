@@ -32,6 +32,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     private DesktopSnapshot snapshot = new(new(false, TimeSpan.Zero, 0, 0, null), [], null, null, false, null);
     private readonly SemaphoreSlim refreshGate = new(1);
     private bool busy;
+    private CancellationTokenSource? activeExport;
     private bool importing;
     private bool updating;
     private bool checkingUpdates;
@@ -307,6 +308,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     public string TrayText => $"MeetTape — {CaptureText} · {ProcessingText}" +
         (HasError || HasProcessingErrors ? " · Error: open MeetTape" : "");
     public bool CanRecord => controller is not null && !busy && !updating && !shutdownStarted && NamingDirectory is null && snapshot.AwaitingTitleDirectory is null;
+    public bool CanExportAll => CanRecord && activeExport is null;
     public bool CanImportMedia => CanRecord && !IsRecording && !IsPreparing;
     public bool CanMuteMe => IsRecording && !busy && !updating && !shutdownStarted && controller is not null;
     public bool CanProcess => controller is not null && !busy && !updating && !shutdownStarted && !snapshot.Capture.IsActive && selected is not null && NamingDirectory is null;
@@ -869,20 +871,39 @@ public sealed class MainViewModel : INotifyPropertyChanged
         });
     }
 
-    public Task ExportAllAsync() => ExecuteAsync(async () =>
+    public async Task ExportAllAsync()
     {
-        var library = await controller!.ReadAsync();
-        if (library.ObsidianExportFolder is not { } folder)
-        {
-            SetInfo("Choose an Obsidian export folder in Settings → General first.");
-            return;
-        }
-
-        SetInfoNotice("Exporting meetings to Obsidian…", autoDismiss: false);
+        if (!CanExportAll) return;
+        using var request = new CancellationTokenSource();
+        activeExport = request;
+        int notice = SetInfoNotice("Exporting meetings to Obsidian…", autoDismiss: false);
         Changed();
-        var result = await Task.Run(() => ObsidianExport.All(folder, library.Sessions));
-        SetInfo($"Exported: {result.Exported} · Skipped: {result.Skipped} · Failed: {result.Failed}");
-    });
+        try
+        {
+            var library = await controller!.ReadForExportAsync();
+            if (request.IsCancellationRequested) return;
+            if (library.ObsidianExportFolder is not { } folder)
+            {
+                SetInfo("Choose an Obsidian export folder in Settings → General first.");
+                return;
+            }
+
+            var result = await Task.Run(() => ObsidianExport.All(folder, library.Sessions, request.Token));
+            if (!request.IsCancellationRequested)
+                SetInfo($"Exported: {result.Exported} · Skipped: {result.Skipped} · Failed: {result.Failed}");
+        }
+        catch (Exception error)
+        {
+            AppDiagnostics.Error("export", "Export All", error);
+            if (!request.IsCancellationRequested) SetError("Cannot export meetings. Check the folders and try again.");
+        }
+        finally
+        {
+            activeExport = null;
+            if (notice == infoVersion) SetInfoNotice("", autoDismiss: false);
+            Changed();
+        }
+    }
 
     public Task ImportMediaAsync(string path) => CanImportMedia ? ExecuteAsync(() => controller!.ImportMediaAsync(path), isImport: true) : Task.CompletedTask;
 
@@ -1005,6 +1026,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     {
         if (busy && (!importing || shutdownStarted)) { SetError("Wait for the current operation before exiting."); return false; }
         shutdownStarted = true;
+        activeExport?.Cancel();
         busy = true; SetInfoNotice("Closing: finalizing audio and saving processing checkpoints…", autoDismiss: false); Changed();
         try { if (controller is not null) await controller.ShutdownAsync(); return true; }
         catch (Exception error)
@@ -1041,6 +1063,7 @@ public sealed class MainViewModel : INotifyPropertyChanged
     }
     public void Detach()
     {
+        activeExport?.Cancel();
         SetInfoNotice("", autoDismiss: false);
         activeSearch?.Cancel();
         activeSearch = null;

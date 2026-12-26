@@ -43,7 +43,7 @@ Shipped UI text and prompt instructions are in English. The editable transcripti
 
 In **Settings → General**, choose an **Obsidian export folder** inside your vault. This is separate from **Meetings folder**, where recordings are stored. Enable **Export automatically after processing** to write new notes when transcription and any requested Summary are complete. Automatic export is off by default. Turning it off keeps the folder.
 
-Choose **Export All** in the meeting library to include older meetings, even with automatic export off. It ignores search and filters and reports exported, skipped and failed counts. Notes use the local start time: `YYYY/MM/YYYY-MM-DD HH-mm Title.md`. Each includes meeting metadata, tags, the available Summary and full transcript. Audio stays in MeetTape.
+Choose **Export All** in the meeting library to include older meetings, even with automatic export off. It ignores search and filters and reports exported, skipped and failed counts. Notes use the local start time: `YYYY/MM/YYYY-MM-DD HH-mm Title.md`. Each includes meeting metadata, tags, the available Summary and full transcript. Audio stays in MeetTape. Recording controls stay available during export. If you exit before export finishes, run **Export All** again to catch any missing notes.
 
 Existing paths are always skipped, even after a later Summary. To regenerate a note, move it out of the way and run **Export All** again. Renaming a meeting can create a new note.
 
