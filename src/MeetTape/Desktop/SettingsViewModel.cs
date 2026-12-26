@@ -49,6 +49,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
     public DeviceChoice Playback { get; set; }
     public MicrophoneModeChoice MicrophoneMode { get; set; }
     public string MeetingsRoot { get; set; }
+    public string ObsidianExportFolder { get; set; }
+    public bool AutoExportToObsidian { get; set; }
     public string FfmpegPath { get; set; }
     public string RecordingHotkey { get; set; }
     public IReadOnlyList<int> LibraryPreviewLineOptions { get; } = Enumerable.Range(1, Configuration.MaxLibraryPreviewLines).ToArray();
@@ -154,6 +156,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         ReminderEditor.Edited += Changed;
         var json = JsonNode.Parse(original)!;
         MeetingsRoot = settings.MeetingsRoot;
+        ObsidianExportFolder = settings.ObsidianExportFolder;
+        AutoExportToObsidian = settings.AutoExportToObsidian;
         LibraryPreviewLines = settings.LibraryPreviewLines;
         FfmpegPath = json["capture"]?["ffmpegPath"]?.GetValue<string>() ?? "ffmpeg";
         RecordingHotkey = RecordingHotkeyBinding.Parse(settings.RecordingHotkey).Text;
@@ -191,7 +195,8 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
         originalFields = Fields();
     }
 
-    private string[] Fields() => [Microphone.Id ?? "", Playback.Id ?? "", MicrophoneMode.Value.ToString(), MeetingsRoot, FfmpegPath,
+    private string[] Fields() => [Microphone.Id ?? "", Playback.Id ?? "", MicrophoneMode.Value.ToString(), MeetingsRoot,
+        ObsidianExportFolder, AutoExportToObsidian.ToString(), FfmpegPath,
         LibraryPreviewLines.ToString(CultureInfo.InvariantCulture), Trim.ToString(), Transcribe.ToString(), Summary.ToString(), ChunkSeconds, MeDisplayName, RecordingHotkey,
         OfferRecordingOnMicrophoneUse.ToString(), MicrophoneApplications, NotifyOnSilence.ToString(), SilenceMinutes,
         MeSilenceThresholdDb, ThemSilenceThresholdDb, NotifyOnMicrophoneRelease.ToString(), MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
@@ -390,7 +395,7 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
 
     internal enum Setting
     {
-        Microphone, Playback, MicrophoneMode, MeetingsRoot, FfmpegPath, LibraryPreviewLines, Trim,
+        Microphone, Playback, MicrophoneMode, MeetingsRoot, ObsidianExportFolder, AutoExportToObsidian, FfmpegPath, LibraryPreviewLines, Trim,
         Transcribe, Summary, ChunkSeconds, MeDisplayName, RecordingHotkey, OfferRecordingOnMicrophoneUse,
         MicrophoneApplications, NotifyOnSilence, SilenceMinutes, MeSilenceThresholdDb, ThemSilenceThresholdDb,
         NotifyOnMicrophoneRelease, MicrophoneReleaseSeconds, TrimSilenceThresholdDb,
@@ -463,6 +468,15 @@ public sealed class SettingsViewModel : INotifyPropertyChanged
             if (Includes(Setting.MeetingsRoot) && !all && !Directory.Exists(Path.GetFullPath(MeetingsRoot.Trim(), Path.GetDirectoryName(ConfigurationPath)!)))
                 throw new InvalidDataException("Meetings folder does not exist. Choose an existing folder.");
             Store(Setting.MeetingsRoot, json, "meetingsRoot", MeetingsRoot.Trim());
+            if (Includes(Setting.ObsidianExportFolder) && !string.IsNullOrWhiteSpace(ObsidianExportFolder))
+            {
+                string path = ObsidianExportFolder.Trim();
+                if (path[Path.GetPathRoot(path)!.Length..].IndexOfAny(['<', '>', '"', '|', '?', '*', ':']) >= 0
+                    || path.Any(char.IsControl))
+                    throw new InvalidDataException("Obsidian export folder contains invalid Windows path characters.");
+            }
+            Store(Setting.ObsidianExportFolder, json, "obsidianExportFolder", ObsidianExportFolder.Trim(), ObsidianExportFolder.Trim().Length == 0);
+            Store(Setting.AutoExportToObsidian, json, "autoExportToObsidian", AutoExportToObsidian, !AutoExportToObsidian);
             Store(Setting.LibraryPreviewLines, json, "libraryPreviewLines", LibraryPreviewLines,
                 LibraryPreviewLines == Configuration.DefaultLibraryPreviewLines);
             if (Includes(Setting.Microphone) || Includes(Setting.Playback) || Includes(Setting.MicrophoneMode) || Includes(Setting.FfmpegPath))

@@ -32,6 +32,8 @@ public sealed class ProcessingJobs : IDisposable
     private readonly HashSet<string> cancelingSessions = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? cancellation;
     private Task operation = Task.CompletedTask;
+    internal Task ExportCompletion { get; private set; } = Task.CompletedTask;
+    private volatile bool stopExports;
 
     public Task Completion => operation;
     public event Action<OperationNotice>? Notice;
@@ -48,7 +50,7 @@ public sealed class ProcessingJobs : IDisposable
         Func<DateTimeOffset>? utcNow = null, Func<long>? timestamp = null)
     {
         this.config = config; this.captureActive = captureActive;
-        meetingsRoots = [config.MeetingsRoot];
+        meetingsRoots = [Path.TrimEndingDirectorySeparator(config.MeetingsRoot)];
         ownsHttp = http is null;
         this.http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = Timeout.InfiniteTimeSpan };
         this.delay = delay ?? ((duration, token) => Task.Delay(duration, token));
@@ -67,7 +69,7 @@ public sealed class ProcessingJobs : IDisposable
 
     internal void ApplyConfiguration(LoadedConfiguration updated)
     {
-        string root = updated.MeetingsRoot;
+        string root = Path.TrimEndingDirectorySeparator(updated.MeetingsRoot);
         if (!meetingsRoots.Contains(root, StringComparer.OrdinalIgnoreCase)) meetingsRoots = [.. meetingsRoots, root];
         config = updated;
     }
@@ -256,6 +258,7 @@ public sealed class ProcessingJobs : IDisposable
             AppDiagnostics.Error("processing", "Acquire lease", ex);
             lock (sessionGate) blocked.Add(directory); Report(AppDiagnostics.UserMessage(ex, "Cannot acquire session lease; processing blocked in this process. Cannot save paused state without an exclusive lease. Check storage permissions."), NoticeKind.Error); return;
         }
+        Guid completedId;
         using (lease)
         {
             var data = SessionStore.Read(directory);
@@ -457,6 +460,7 @@ public sealed class ProcessingJobs : IDisposable
                     SessionStore.Save(directory, data);
                     string hash = await new TranscriptAssembler().BuildAsync(directory, data, token, localBatch);
                     data = Update(data with { TranscriptSha256 = hash }, stage, StageState.Completed);
+                    if (!SummaryRequested(data)) data = data with { JobState = JobState.Completed };
                     SessionStore.Save(directory, data);
                     Report($"Job {data.Id}: complete transcription.md saved.", NoticeKind.Information, data.Id);
                 }
@@ -469,11 +473,13 @@ public sealed class ProcessingJobs : IDisposable
                     data = Update(data with { Retry = null, Error = null }, stage, StageState.Completed);
                     Report($"Job {data.Id}: requested summary.md saved.", NoticeKind.Information, data.Id);
                 }
-                SessionStore.Save(directory, data with { JobState = JobState.Completed });
+                if (data.JobState != JobState.Completed)
+                    SessionStore.Save(directory, data with { JobState = JobState.Completed });
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 SavePause(directory, data, stage, StageState.Pending, "Processing deferred for capture/exit; saved chunks retained.", permanent: false);
+                return;
             }
             catch (Exception ex) when (ex is ChatApiException or InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException
                 || ex is InvalidOperationException and not AudioPreparationShutdownException)
@@ -482,7 +488,29 @@ public sealed class ProcessingJobs : IDisposable
                 lock (sessionGate) blocked.Add(directory);
                 SavePause(directory, data, stage, StageState.Paused,
                     AppDiagnostics.UserMessage(ex, "Processing paused; check selected audio, saved chunks, FFmpeg, metadata and filesystem."), permanent: true);
+                return;
             }
+
+            completedId = data.Id;
+        }
+        QueueExport(directory, completedId);
+    }
+
+    private void QueueExport(string directory, Guid id)
+    {
+        var current = config;
+        if (!current.Settings.AutoExportToObsidian || current.ObsidianExportFolder is not { } folder) return;
+
+        // Serialize output without holding a session lease or joining vault I/O when capture starts.
+        lock (sessionGate)
+        {
+            ExportCompletion = ExportCompletion.ContinueWith(_ =>
+            {
+                var latest = config;
+                if (stopExports || !latest.Settings.AutoExportToObsidian || latest.ObsidianExportFolder != folder) return;
+                if (ObsidianExport.Write(folder, directory, id) == ExportResult.Failed && !stopExports)
+                    Report("Meeting saved. Obsidian export failed. Check the folder and retry with Export All.", NoticeKind.Warning);
+            }, TaskScheduler.Default);
         }
     }
 
@@ -493,9 +521,14 @@ public sealed class ProcessingJobs : IDisposable
         return TimeSpan.FromSeconds(Math.Clamp(seconds, 1, 300));
     }
 
+    internal static bool DocumentsReady(SessionData data) =>
+        data.JobState is JobState.Running or JobState.Completed && HasPublishedTranscription(data)
+        && data.Stages.GetValueOrDefault("summary")?.Status is null or StageState.Disabled or StageState.AwaitingRequest or StageState.Completed;
+
     internal static bool Eligible(SessionData data) => data.RecordingState == RecordingState.Recorded && data.JobState is not (JobState.Paused or JobState.Canceled)
         && data.Stages.TryGetValue("transcribe", out var transcribe) && transcribe.Enabled
-        && (transcribe.Status != StageState.Completed || !data.Stages.TryGetValue("assemble", out var assemble) || assemble.Status != StageState.Completed || SummaryRequested(data))
+        && (transcribe.Status != StageState.Completed || !data.Stages.TryGetValue("assemble", out var assemble) || assemble.Status != StageState.Completed
+            || SummaryRequested(data) || data.JobState == JobState.Running && DocumentsReady(data))
         && (!data.Stages.TryGetValue("trim", out var trim) || !trim.Enabled || trim.Status == StageState.Completed);
 
     internal static bool CanCancel(SessionData data) => data.RecordingState == RecordingState.Recorded && data.JobState != JobState.Canceled
@@ -712,5 +745,11 @@ public sealed class ProcessingJobs : IDisposable
         return true;
     }
 
-    public void Dispose() { PauseAndWait(); cancellation?.Dispose(); if (ownsHttp) http.Dispose(); }
+    public void Dispose()
+    {
+        PauseAndWait();
+        if (!ExportCompletion.Wait(TimeSpan.FromSeconds(2))) stopExports = true;
+        cancellation?.Dispose();
+        if (ownsHttp) http.Dispose();
+    }
 }

@@ -206,10 +206,12 @@
         <StackPanel Spacing="12">
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
             <StackPanel Spacing="4" VerticalAlignment="Center">
-              <StackPanel Orientation="Horizontal" Spacing="10">
-                <TextBlock Text="Meeting library" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" />
+              <WrapPanel Orientation="Horizontal">
+                <TextBlock Margin="0,0,10,0" Text="Meeting library" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" />
                 <shad:Badge Classes="Secondary" Content="{Binding LibraryCountLabel}" VerticalAlignment="Center" />
-              </StackPanel>
+                <Button Name="ExportAll" Classes="Outline" Margin="10,0,0,0" Content="Export All" Click="ExportAllClick"
+                        IsEnabled="{Binding CanExportAll}" ToolTip.Tip="Export all ready meetings to Obsidian, including hidden results" />
+              </WrapPanel>
               <TextBlock Classes="muted" Text="Select a recording to open its transcript or manage processing."
                          FontSize="12" TextWrapping="Wrap" />
             </StackPanel>

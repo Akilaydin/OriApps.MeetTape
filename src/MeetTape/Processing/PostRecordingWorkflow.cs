@@ -190,6 +190,17 @@ public sealed class PostRecordingWorkflow(string ffmpegPath, int silenceThreshol
     }
 
 
+    internal static string SafeTitle(string title)
+    {
+        var safe = new StringBuilder();
+        foreach (var rune in title.EnumerateRunes())
+        {
+            string text = rune.ToString();
+            safe.Append(text.Length == 1 && Path.GetInvalidFileNameChars().Contains(text[0]) ? '_' : text);
+        }
+        return safe.ToString().Trim(' ', '.');
+    }
+
     public static string SetTitle(string directory, string title) => SetTitle(directory, title, null);
 
     internal static string SetTitle(string directory, string title, string? destinationRoot)
@@ -203,13 +214,7 @@ public sealed class PostRecordingWorkflow(string ffmpegPath, int silenceThreshol
         title = title.Trim();
         if (title.Length > 200 || title.Any(char.IsControl))
             throw new InvalidOperationException("Title must contain at most 200 characters and no control characters.");
-        var safe = new StringBuilder();
-        foreach (var rune in title.EnumerateRunes())
-        {
-            string text = rune.ToString();
-            safe.Append(text.Length == 1 && Path.GetInvalidFileNameChars().Contains(text[0]) ? '_' : text);
-        }
-        string name = safe.ToString().Trim(' ', '.');
+        string name = SafeTitle(title);
         var duration = TimeSpan.FromSeconds(data.DurationSeconds.Value);
         string source = Path.GetFullPath(directory);
         string baseDestination = Path.Combine(destinationRoot ?? Path.GetDirectoryName(source)!,

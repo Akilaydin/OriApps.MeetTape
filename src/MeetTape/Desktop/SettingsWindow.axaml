@@ -67,6 +67,16 @@
               <Button Grid.Column="1" Name="BrowseMeetingsFolder" Classes="Outline" Content="Browse…"
                       AutomationProperties.Name="Choose meetings folder" Click="BrowseMeetingsFolderClick" />
             </Grid>
+            <TextBlock Text="Obsidian export folder" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+              <TextBox Name="ObsidianFolder" Tag="ObsidianExportFolder" LostFocus="FinishFieldEditing" KeyDown="FieldKeyDown"
+                       Text="{Binding ObsidianExportFolder}" PlaceholderText="Choose a folder to enable export" />
+              <Button Grid.Column="1" Name="BrowseObsidianFolder" Classes="Outline" Content="Browse…"
+                      AutomationProperties.Name="Choose Obsidian export folder" Click="BrowseObsidianFolderClick" />
+            </Grid>
+            <TextBlock Classes="muted" Text="YYYY/MM/YYYY-MM-DD HH-mm Title.md · Existing notes are skipped." TextWrapping="Wrap" />
+            <CheckBox Name="AutoExportToObsidian" Tag="AutoExportToObsidian" Click="SimpleToggleChanged"
+                      Content="Export automatically after processing" IsChecked="{Binding AutoExportToObsidian, Mode=TwoWay}" />
             <TextBlock Text="Meeting preview lines" />
             <ComboBox Name="LibraryPreviewLines" Tag="LibraryPreviewLines" SelectionChanged="SimpleSelectionChanged" ItemsSource="{Binding LibraryPreviewLineOptions}"
                       SelectedItem="{Binding LibraryPreviewLines, Mode=TwoWay}" HorizontalAlignment="Left"

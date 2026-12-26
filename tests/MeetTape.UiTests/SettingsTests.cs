@@ -149,6 +149,22 @@ public sealed class SettingsTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task ObsidianFolderRejectsInvalidInputBeforeSaving()
+    {
+        var model = Model();
+        var window = new SettingsWindow { DataContext = model };
+        window.Show();
+        var original = File.ReadAllText(ConfigPath);
+        var field = window.FindControl<TextBox>("ObsidianFolder")!;
+        field.Text = "notes|broken";
+        await window.SaveFieldAsync(field);
+        Assert.Contains("invalid Windows path", model.Message);
+        Assert.Equal(original, File.ReadAllText(ConfigPath));
+        window.ConfirmDiscard = () => Task.FromResult(true);
+        window.Close();
+    }
+
+    [AvaloniaFact]
     public async Task GeneralPickersPersistValidChoicesAndKeepSavedPathsAfterCancelOrInvalidInput()
     {
         var config = JsonNode.Parse(File.ReadAllText(ConfigPath))!;
@@ -192,6 +208,21 @@ public sealed class SettingsTests : IDisposable
         var reopened = Model();
         Assert.Equal(newMeetings, reopened.MeetingsRoot);
         Assert.Equal(newFfmpeg, reopened.FfmpegPath);
+        Assert.False(reopened.AutoExportToObsidian);
+        chosen = Directory.CreateDirectory(Path.Combine(root, "vault")).FullName;
+        Click("BrowseObsidianFolder");
+        await Idle();
+        var automatic = window.FindControl<CheckBox>("AutoExportToObsidian")!;
+        foreach (bool enabled in new[] { true, false })
+        {
+            automatic.IsChecked = enabled;
+            automatic.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Idle();
+            var saved = Model();
+            Assert.Equal(enabled, saved.AutoExportToObsidian);
+            Assert.Equal(chosen, saved.ObsidianExportFolder);
+            Assert.Equal(newMeetings, saved.MeetingsRoot);
+        }
 
         var startup = window.FindControl<CheckBox>("RunAtStartup")!;
         startup.IsChecked = true;

@@ -107,7 +107,9 @@ public sealed class SummaryTests : IDisposable
         var data = SessionStore.Read(directory);
         string transcriptHash = await new TranscriptAssembler().BuildAsync(directory, data, default);
         var summarySettings = config.Settings.Summary with { Model = "summary-model", PromptFile = prompt };
-        config = config with { Settings = config.Settings with { Summary = summarySettings } };
+        string folder = Path.Combine(directory, "vault");
+        config = config with { Settings = config.Settings with { Summary = summarySettings,
+            ObsidianExportFolder = folder, AutoExportToObsidian = true } };
         SessionStore.Save(directory, data with
         {
             TranscriptSha256 = transcriptHash,
@@ -127,6 +129,7 @@ public sealed class SummaryTests : IDisposable
         using (var jobs = new ProcessingJobs(config, () => false, http, readKey: _ => "fixture-key"))
             await jobs.ProcessSessionAsync(directory, default);
         Assert.Equal(1, rejected.Calls);
+        Assert.Equal(!apiFailure, Directory.Exists(folder));
         if (!apiFailure)
         {
             Assert.True(File.Exists(Path.Combine(directory, "summary.md")));
@@ -150,6 +153,11 @@ public sealed class SummaryTests : IDisposable
         resumed.Resume(directory);
         await resumed.ProcessSessionAsync(directory, default);
         await resumed.ProcessSessionAsync(directory, default);
+        await resumed.ExportCompletion;
+        string note = File.ReadAllText(Assert.Single(Directory.GetFiles(folder, "*", SearchOption.AllDirectories)));
+        Assert.Contains("## Summary", note);
+        Assert.Contains(File.ReadAllText(Path.Combine(directory, "summary.md")), note);
+        Assert.EndsWith(File.ReadAllText(Path.Combine(directory, "transcription.md")), note);
         Assert.Equal(1, success.Calls);
         Assert.True(File.Exists(Path.Combine(directory, "summary.md")));
         Assert.Equal(transcript, File.ReadAllBytes(Path.Combine(directory, "transcription.md")));
@@ -390,6 +398,60 @@ public sealed class SummaryTests : IDisposable
         Assert.Equal(1, remaining.Calls);
         Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
         Assert.Equal(transcript, File.ReadAllBytes(Path.Combine(directory, "transcription.md")));
+    }
+
+    [Fact]
+    public async Task ObsidianExportAllIsolatesFailuresAndNeverReplacesExistingNotes()
+    {
+        var (directory, _) = await SessionAsync();
+        string folder = Path.Combine(directory, "vault");
+        var data = SessionStore.Read(directory);
+        const string title = "Тема: \"IT\" / тест";
+        MeetingLibraryMetadata.SaveTitle(directory, data.Id, title);
+        MeetingLibraryMetadata.SaveTags(directory, data.Id, ["#тег", "yes"]);
+        var ready = new StoredSession(directory, data, true, true, null);
+        string waiting = fixture.Prepare(["[00:00] Me: waiting"], 120);
+        var pending = ready with { Directory = waiting, Data = SessionStore.Read(waiting) };
+        var broken = ready with { Directory = Path.Combine(directory, "missing") };
+        Assert.Equal((1, 1, 1), ObsidianExport.All(folder, [broken, pending, ready]));
+        var local = data.StartedAtUtc.ToLocalTime();
+        string path = Assert.Single(Directory.GetFiles(folder, "*", SearchOption.AllDirectories));
+        Assert.Equal(Path.Combine(folder, $"{local:yyyy}", $"{local:MM}", $"{local:yyyy-MM-dd HH-mm} Тема_ _IT_ _ тест.md"), path);
+        string note = File.ReadAllText(path);
+        Assert.Contains($"title: {JsonSerializer.Serialize(title)}", note);
+        Assert.Contains($"meetingId: {data.Id}", note);
+        Assert.Contains($"tags: {JsonSerializer.Serialize(MeetingLibraryMetadata.Read(directory).Tags)}", note);
+        Assert.Contains($"# {title}", note);
+        Assert.EndsWith(File.ReadAllText(Path.Combine(directory, "transcription.md")), note);
+        File.WriteAllText(path, "personal note");
+        File.Delete(Path.Combine(directory, "transcription.md"));
+        Assert.Equal((0, 1, 0), ObsidianExport.All(folder, [ready]));
+        Assert.Equal("personal note", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task ObsidianExportRecoversPublishedTranscriptAndReportsUnreadableOrReplacedMeetings()
+    {
+        var (directory, config) = await SessionAsync();
+        string root = Path.GetDirectoryName(directory)!;
+        string folder = Path.Combine(directory, "vault");
+        var saved = SessionStore.Read(directory) with { JobState = JobState.Running };
+        SessionStore.Save(directory, saved);
+        string broken = fixture.Prepare(["[00:00] Me: damaged"], 120);
+        File.WriteAllText(Path.Combine(broken, "session.json"), "{bad");
+        var sessions = SessionStore.Discover(root);
+        Assert.Equal((1, 0, 1), ObsidianExport.All(folder, sessions));
+
+        using var handler = new Handler((_, _) => throw new Exception("Recovery must not call AI"));
+        using var http = new HttpClient(handler);
+        using var jobs = new ProcessingJobs(config, () => false, http);
+        Assert.True(ProcessingJobs.Eligible(saved));
+        await jobs.ProcessSessionAsync(directory, default);
+        Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
+        Assert.Equal(0, handler.Calls);
+
+        SessionStore.Save(directory, saved with { Id = Guid.NewGuid() });
+        Assert.Equal((0, 0, 2), ObsidianExport.All(Path.Combine(folder, "other"), sessions));
     }
 
     private async Task<(string Directory, LoadedConfiguration Config)> SessionAsync()

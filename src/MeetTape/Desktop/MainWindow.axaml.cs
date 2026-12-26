@@ -65,6 +65,8 @@ public sealed partial class MainWindow : Window
         dark.Classes.Set("Ghost", theme != ThemeVariant.Dark);
         dark.Classes.Set("Primary", theme == ThemeVariant.Dark);
     }
+    private async void ExportAllClick(object? sender, RoutedEventArgs e) => await Model.ExportAllAsync();
+
     private async void ImportMediaClick(object? sender, RoutedEventArgs e)
     {
         if (!Model.CanImportMedia) return;
