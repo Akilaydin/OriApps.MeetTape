@@ -409,7 +409,8 @@ public sealed class SummaryTests : IDisposable
         MeetingLibraryMetadata.SaveTitle(directory, data.Id, title);
         MeetingLibraryMetadata.SaveTags(directory, data.Id, ["#тег", "yes"]);
         var ready = new StoredSession(directory, data, true, true, null);
-        var pending = ready with { Directory = fixture.Prepare(["[00:00] Me: waiting"], 120) };
+        string waiting = fixture.Prepare(["[00:00] Me: waiting"], 120);
+        var pending = ready with { Directory = waiting, Data = SessionStore.Read(waiting) };
         var broken = ready with { Directory = Path.Combine(directory, "missing") };
         Assert.Equal((1, 1, 1), ObsidianExport.All(folder, [broken, pending, ready]));
         var local = data.StartedAtUtc.ToLocalTime();
@@ -425,6 +426,31 @@ public sealed class SummaryTests : IDisposable
         File.Delete(Path.Combine(directory, "transcription.md"));
         Assert.Equal((0, 1, 0), ObsidianExport.All(folder, [ready]));
         Assert.Equal("personal note", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task ObsidianExportRecoversPublishedTranscriptAndReportsUnreadableOrReplacedMeetings()
+    {
+        var (directory, config) = await SessionAsync();
+        string root = Path.GetDirectoryName(directory)!;
+        string folder = Path.Combine(directory, "vault");
+        var saved = SessionStore.Read(directory) with { JobState = JobState.Running };
+        SessionStore.Save(directory, saved);
+        string broken = fixture.Prepare(["[00:00] Me: damaged"], 120);
+        File.WriteAllText(Path.Combine(broken, "session.json"), "{bad");
+        var sessions = SessionStore.Discover(root);
+        Assert.Equal((1, 0, 1), ObsidianExport.All(folder, sessions));
+
+        using var handler = new Handler((_, _) => throw new Exception("Recovery must not call AI"));
+        using var http = new HttpClient(handler);
+        using var jobs = new ProcessingJobs(config, () => false, http);
+        Assert.True(ProcessingJobs.Eligible(saved));
+        await jobs.ProcessSessionAsync(directory, default);
+        Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
+        Assert.Equal(0, handler.Calls);
+
+        SessionStore.Save(directory, saved with { Id = Guid.NewGuid() });
+        Assert.Equal((0, 0, 2), ObsidianExport.All(Path.Combine(folder, "other"), sessions));
     }
 
     private async Task<(string Directory, LoadedConfiguration Config)> SessionAsync()

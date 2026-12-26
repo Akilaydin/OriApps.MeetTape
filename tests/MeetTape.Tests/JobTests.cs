@@ -1366,6 +1366,22 @@ public sealed class JobTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task ObsidianExportCountsEquivalentMeetingRootsOnce()
+    {
+        Session();
+        var controller = new DesktopController(config);
+        try
+        {
+            await controller.ApplyConfigurationAsync(config with
+            {
+                Settings = config.Settings with { MeetingsRoot = root + Path.DirectorySeparatorChar }
+            });
+            Assert.Single((await controller.ReadAsync()).Sessions);
+        }
+        finally { await controller.ShutdownAsync(); }
+    }
+
     internal string Session(int seconds = 1)
     {
         var data = new SessionData

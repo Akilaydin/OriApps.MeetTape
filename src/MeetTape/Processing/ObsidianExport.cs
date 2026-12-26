@@ -10,13 +10,14 @@ internal enum ExportResult { Exported, Skipped, Failed }
 
 internal static class ObsidianExport
 {
-    internal static (int Exported, int Skipped, int Failed) All(string folder, IReadOnlyList<StoredSession> sessions)
+    internal static (int Exported, int Skipped, int Failed) All(string folder, IReadOnlyList<StoredSession> sessions, CancellationToken token = default)
     {
         int exported = 0, skipped = 0, failed = 0;
         foreach (var session in sessions)
         {
-            if (session.Data is null) { skipped++; continue; }
-            switch (Write(folder, session.Directory))
+            if (token.IsCancellationRequested) break;
+            if (session.Data is null) { failed++; continue; }
+            switch (Write(folder, session.Directory, session.Data.Id))
             {
                 case ExportResult.Exported: exported++; break;
                 case ExportResult.Skipped: skipped++; break;
@@ -26,15 +27,14 @@ internal static class ObsidianExport
         return (exported, skipped, failed);
     }
 
-    internal static ExportResult Write(string folder, string directory, SessionData? data = null)
+    internal static ExportResult Write(string folder, string directory, Guid expectedId)
     {
         try
         {
-            data ??= SessionStore.Read(directory);
+            var data = SessionStore.Read(directory);
+            if (data.Id != expectedId) return ExportResult.Failed;
+            if (!ProcessingJobs.DocumentsReady(data)) return ExportResult.Skipped;
             var summary = data.Stages.GetValueOrDefault("summary")?.Status;
-            if (data.JobState != JobState.Completed || !ProcessingJobs.HasPublishedTranscription(data)
-                || summary is not (null or StageState.Disabled or StageState.AwaitingRequest or StageState.Completed))
-                return ExportResult.Skipped;
 
             var library = MeetingLibraryMetadata.Read(directory);
             string title = library.Title ?? data.Title ?? "Unnamed meeting";
@@ -66,18 +66,28 @@ internal static class ObsidianExport
 
             Directory.CreateDirectory(target);
             string temporary = Path.Combine(target, Path.GetRandomFileName());
+            bool created = false;
             try
             {
-                File.WriteAllText(temporary, note.ToString());
+                using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    created = true;
+                    using (var writer = new StreamWriter(stream, leaveOpen: true)) writer.Write(note);
+                    stream.Flush(flushToDisk: true);
+                }
+                var current = SessionStore.Read(directory);
+                if (current.Id != expectedId) return ExportResult.Failed;
+                if (!ProcessingJobs.DocumentsReady(current) || current.Stages.GetValueOrDefault("summary")?.Status != summary)
+                    return ExportResult.Skipped;
                 try { File.Move(temporary, path); }
                 catch (IOException) when (File.Exists(path)) { return ExportResult.Skipped; }
                 return ExportResult.Exported;
             }
-            finally { File.Delete(temporary); }
+            finally { if (created) File.Delete(temporary); }
         }
         catch (Exception error)
         {
-            AppDiagnostics.Error("export", $"Obsidian export for {data?.Id}", error);
+            AppDiagnostics.Error("export", $"Obsidian export for {expectedId}", error);
             return ExportResult.Failed;
         }
     }

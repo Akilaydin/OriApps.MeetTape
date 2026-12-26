@@ -220,6 +220,12 @@ public sealed class SettingsTests : IDisposable
         Assert.True(Model().OfferRecordingOnMicrophoneUse);
         Assert.False(model.HasUnsavedChanges);
 
+        var obsidian = window.FindControl<TextBox>("ObsidianFolder")!;
+        obsidian.Text = "notes|broken";
+        await window.SaveFieldAsync(obsidian);
+        Assert.Contains("invalid Windows path", model.Message);
+        Assert.Equal(chosen, Model().ObsidianExportFolder);
+
         meetings.Text = Path.Combine(root, "does not exist");
         await window.SaveFieldAsync(meetings);
         Assert.Contains("does not exist", model.Message);
