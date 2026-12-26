@@ -388,6 +388,35 @@ public sealed partial class WindowTests
     }
 
     [AvaloniaFact]
+    public async Task ExportAllIncludesMeetingsHiddenBySearchWithoutAutomaticExport()
+    {
+        using var fixture = new Fixture();
+        var fake = new FakeController(fixture);
+        var basis = fake.Snapshot.Sessions[0];
+        var ready = basis with { Data = Published(basis.Data!) };
+        SessionStore.Save(ready.Directory, ready.Data!);
+        File.WriteAllText(Path.Combine(ready.Directory, "transcription.md"), "Hello");
+        fake.Snapshot = fake.Snapshot with { Sessions = [ready] };
+        var model = new MainViewModel(fake);
+        var window = new MainWindow { DataContext = model };
+        window.Show();
+        await model.RefreshAsync();
+        model.SearchText = "unmatched query";
+        await WaitFor(() => !model.SearchingDocuments);
+        Assert.Empty(model.Sessions);
+        Click(window, "ExportAll");
+        await WaitFor(() => model.InfoText.Contains("Settings") && model.CanRecord);
+        string folder = Path.Combine(fixture.Root, "vault");
+        fake.Snapshot = fake.Snapshot with { ObsidianExportFolder = folder };
+        Click(window, "ExportAll");
+        await WaitFor(() => model.InfoText.Contains("Exported: 1") && model.CanRecord);
+        Assert.Single(Directory.GetFiles(folder, "*.md", SearchOption.AllDirectories));
+        await model.ExportAllAsync();
+        Assert.Contains("Exported: 0 · Skipped: 1 · Failed: 0", model.InfoText);
+        window.Close();
+    }
+
+    [AvaloniaFact]
     public async Task LibraryEditsStayWithTheOriginalFolderAndSearchRespectsScope()
     {
         using var fixture = new Fixture();

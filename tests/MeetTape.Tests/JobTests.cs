@@ -1338,6 +1338,34 @@ public sealed class JobTests : IDisposable
         Assert.Equal(JobState.Completed, SessionStore.Read(other).JobState);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task ObsidianExportUsesLatestToggleAndKeepsCompletedJobOnFailure(bool enabled, bool fail)
+    {
+        string directory = Session(120);
+        string folder = Path.Combine(root, "vault");
+        if (fail) File.WriteAllText(folder, "occupied");
+        var settings = config.Settings with { ObsidianExportFolder = folder, AutoExportToObsidian = !enabled };
+        using var handler = new Handler((_, _) => Task.FromResult(Response()));
+        using var http = new HttpClient(handler);
+        using var jobs = new ProcessingJobs(config with { Settings = settings }, () => false, http, readKey: _ => "test-key");
+        var notices = new List<OperationNotice>();
+        jobs.Notice += notices.Add;
+        jobs.ApplyConfiguration(config with { Settings = settings with { AutoExportToObsidian = enabled } });
+        await jobs.ProcessSessionAsync(directory, default);
+        Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
+        Assert.Equal(enabled && !fail, Directory.Exists(folder));
+        if (fail) Assert.Contains(notices, n => n.Kind == NoticeKind.Warning && n.Message.Contains("Export All"));
+        if (enabled && !fail)
+        {
+            string note = File.ReadAllText(Assert.Single(Directory.GetFiles(folder, "*", SearchOption.AllDirectories)));
+            Assert.DoesNotContain("## Summary", note);
+            Assert.EndsWith(File.ReadAllText(Path.Combine(directory, "transcription.md")), note);
+        }
+    }
+
     internal string Session(int seconds = 1)
     {
         var data = new SessionData

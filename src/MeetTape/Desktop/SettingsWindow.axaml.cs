@@ -106,6 +106,7 @@ public sealed partial class SettingsWindow : Window
             { Tag: string tag, IsChecked: bool value } || !Enum.TryParse(tag, out Setting setting)) return;
         switch (setting)
         {
+            case Setting.AutoExportToObsidian: model.AutoExportToObsidian = value; break;
             case Setting.Startup: model.ReminderEditor.RunAtWindowsStartup = value; break;
             case Setting.OfferRecordingOnMicrophoneUse: model.OfferRecordingOnMicrophoneUse = value; break;
             case Setting.NotifyOnMicrophoneRelease: model.NotifyOnMicrophoneRelease = value; break;
@@ -148,6 +149,7 @@ public sealed partial class SettingsWindow : Window
         {
             case Setting.MicrophoneApplications: model.MicrophoneApplications = value; break;
             case Setting.MicrophoneReleaseSeconds: model.MicrophoneReleaseSeconds = value; break;
+            case Setting.ObsidianExportFolder: model.ObsidianExportFolder = value; break;
             case Setting.MeetingsRoot: model.MeetingsRoot = value; break;
             case Setting.FfmpegPath: model.FfmpegPath = value; break;
             case Setting.RecordingHotkey: model.RecordingHotkey = value; break;
@@ -290,8 +292,9 @@ public sealed partial class SettingsWindow : Window
     private void LoadTranscriptionPromptClick(object? sender, RoutedEventArgs e) => ((SettingsViewModel)DataContext!).LoadTranscriptionPrompt();
     internal Func<bool, Task<string?>>? ChoosePath { get; set; }
 
-    private async void BrowseFfmpegClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: false);
-    private async void BrowseMeetingsFolderClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync(folder: true);
+    private async void BrowseFfmpegClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync("FfmpegExecutable");
+    private async void BrowseMeetingsFolderClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync("MeetingsFolder");
+    private async void BrowseObsidianFolderClick(object? sender, RoutedEventArgs e) => await BrowsePathAsync("ObsidianFolder");
 
     private async void ChooseMicrophoneApplicationsClick(object? sender, RoutedEventArgs e) => await ChooseMicrophoneApplicationsAsync();
 
@@ -397,15 +400,16 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    private async Task BrowsePathAsync(bool folder)
+    private async Task BrowsePathAsync(string fieldName)
     {
+        bool folder = fieldName != "FfmpegExecutable";
         var error = this.FindControl<TextBlock>("PathPickerError")!;
         error.IsVisible = false;
         try
         {
-            if (await (ChoosePath?.Invoke(folder) ?? PickLocalPathAsync(folder)) is { } path && !closed)
+            if (await (ChoosePath?.Invoke(folder) ?? PickLocalPathAsync(folder, fieldName == "ObsidianFolder")) is { } path && !closed)
             {
-                var field = this.FindControl<TextBox>(folder ? "MeetingsFolder" : "FfmpegExecutable")!;
+                var field = this.FindControl<TextBox>(fieldName)!;
                 field.SetCurrentValue(TextBox.TextProperty, path);
                 await SaveFieldAsync(field);
             }
@@ -418,12 +422,12 @@ public sealed partial class SettingsWindow : Window
         }
     }
 
-    private async Task<string?> PickLocalPathAsync(bool folder)
+    private async Task<string?> PickLocalPathAsync(bool folder, bool obsidian)
     {
         using IStorageItem? item = folder
             ? (await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "Choose meetings folder", AllowMultiple = false
+                Title = obsidian ? "Choose Obsidian export folder" : "Choose meetings folder", AllowMultiple = false
             })).FirstOrDefault()
             : (await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {

@@ -11,6 +11,8 @@ public sealed record Configuration
     public const int DefaultLibraryPreviewLines = 2;
     public const int MaxLibraryPreviewLines = 6;
     public int LibraryPreviewLines { get; init; } = DefaultLibraryPreviewLines;
+    public string ObsidianExportFolder { get; init; } = "";
+    public bool AutoExportToObsidian { get; init; }
     public required string MeetingsRoot { get; init; }
     public CaptureSettings Capture { get; init; } = new();
     public string RecordingHotkey { get; init; } = RecordingHotkeyBinding.DefaultShortcut;
@@ -95,6 +97,8 @@ public sealed record ApiSettings
 
 public sealed record LoadedConfiguration(Configuration Settings, string Directory)
 {
+    public string? ObsidianExportFolder => string.IsNullOrWhiteSpace(Settings.ObsidianExportFolder)
+        ? null : Resolve(Settings.ObsidianExportFolder.Trim());
     public string MeetingsRoot => Resolve(Settings.MeetingsRoot);
     public string Resolve(string path) => Path.GetFullPath(path, Directory);
     public string ReadPrompt(ApiSettings api, string stage = "API") => ReadPrompt(api, stage, null);
@@ -203,6 +207,7 @@ public static class ConfigurationLoader
         } };
         var loaded = new LoadedConfiguration(settings, Path.GetDirectoryName(fullPath)!);
         _ = loaded.MeetingsRoot;
+        _ = loaded.ObsidianExportFolder;
         if (validatePrompts)
         {
             if (settings.Stages.Transcribe && settings.TranscriptionMode == TranscriptionMode.CloudApi)
