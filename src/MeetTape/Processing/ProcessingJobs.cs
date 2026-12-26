@@ -32,6 +32,8 @@ public sealed class ProcessingJobs : IDisposable
     private readonly HashSet<string> cancelingSessions = new(StringComparer.OrdinalIgnoreCase);
     private CancellationTokenSource? cancellation;
     private Task operation = Task.CompletedTask;
+    internal Task ExportCompletion { get; private set; } = Task.CompletedTask;
+    private volatile bool stopExports;
 
     public Task Completion => operation;
     public event Action<OperationNotice>? Notice;
@@ -256,6 +258,7 @@ public sealed class ProcessingJobs : IDisposable
             AppDiagnostics.Error("processing", "Acquire lease", ex);
             lock (sessionGate) blocked.Add(directory); Report(AppDiagnostics.UserMessage(ex, "Cannot acquire session lease; processing blocked in this process. Cannot save paused state without an exclusive lease. Check storage permissions."), NoticeKind.Error); return;
         }
+        Guid completedId;
         using (lease)
         {
             var data = SessionStore.Read(directory);
@@ -488,10 +491,26 @@ public sealed class ProcessingJobs : IDisposable
                 return;
             }
 
-            var latest = config;
-            if (latest.Settings.AutoExportToObsidian && latest.ObsidianExportFolder is { } folder
-                && ObsidianExport.Write(folder, directory, data.Id) == ExportResult.Failed)
-                Report("Meeting saved. Obsidian export failed. Check the folder and retry with Export All.", NoticeKind.Warning);
+            completedId = data.Id;
+        }
+        QueueExport(directory, completedId);
+    }
+
+    private void QueueExport(string directory, Guid id)
+    {
+        var current = config;
+        if (!current.Settings.AutoExportToObsidian || current.ObsidianExportFolder is not { } folder) return;
+
+        // Serialize output without holding a session lease or joining vault I/O when capture starts.
+        lock (sessionGate)
+        {
+            ExportCompletion = ExportCompletion.ContinueWith(_ =>
+            {
+                var latest = config;
+                if (stopExports || !latest.Settings.AutoExportToObsidian || latest.ObsidianExportFolder != folder) return;
+                if (ObsidianExport.Write(folder, directory, id) == ExportResult.Failed && !stopExports)
+                    Report("Meeting saved. Obsidian export failed. Check the folder and retry with Export All.", NoticeKind.Warning);
+            }, TaskScheduler.Default);
         }
     }
 
@@ -726,5 +745,11 @@ public sealed class ProcessingJobs : IDisposable
         return true;
     }
 
-    public void Dispose() { PauseAndWait(); cancellation?.Dispose(); if (ownsHttp) http.Dispose(); }
+    public void Dispose()
+    {
+        PauseAndWait();
+        if (!ExportCompletion.Wait(TimeSpan.FromSeconds(2))) stopExports = true;
+        cancellation?.Dispose();
+        if (ownsHttp) http.Dispose();
+    }
 }

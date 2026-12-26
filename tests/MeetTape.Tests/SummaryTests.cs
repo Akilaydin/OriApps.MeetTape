@@ -153,6 +153,7 @@ public sealed class SummaryTests : IDisposable
         resumed.Resume(directory);
         await resumed.ProcessSessionAsync(directory, default);
         await resumed.ProcessSessionAsync(directory, default);
+        await resumed.ExportCompletion;
         string note = File.ReadAllText(Assert.Single(Directory.GetFiles(folder, "*", SearchOption.AllDirectories)));
         Assert.Contains("## Summary", note);
         Assert.Contains(File.ReadAllText(Path.Combine(directory, "summary.md")), note);

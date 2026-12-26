@@ -1355,6 +1355,7 @@ public sealed class JobTests : IDisposable
         jobs.Notice += notices.Add;
         jobs.ApplyConfiguration(config with { Settings = settings with { AutoExportToObsidian = enabled } });
         await jobs.ProcessSessionAsync(directory, default);
+        await jobs.ExportCompletion;
         Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
         Assert.Equal(enabled && !fail, Directory.Exists(folder));
         if (fail) Assert.Contains(notices, n => n.Kind == NoticeKind.Warning && n.Message.Contains("Export All"));
@@ -1380,6 +1381,37 @@ public sealed class JobTests : IDisposable
             Assert.Single((await controller.ReadAsync()).Sessions);
         }
         finally { await controller.ShutdownAsync(); }
+    }
+
+    [Fact]
+    public async Task ObsidianExportDoesNotHoldLeaseOrBlockSchedulerPauseForCapture()
+    {
+        string directory = Session(120);
+        string file = Path.Combine(root, "not-a-folder");
+        File.WriteAllText(file, "occupied");
+        var settings = config.Settings with { ObsidianExportFolder = file, AutoExportToObsidian = true };
+        using var handler = new Handler((_, _) => Task.FromResult(Response()));
+        using var http = new HttpClient(handler);
+        using var jobs = new ProcessingJobs(config with { Settings = settings }, () => false, http, readKey: _ => "test-key");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        jobs.Notice += notice =>
+        {
+            if (!notice.Message.Contains("Obsidian")) return;
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        };
+        jobs.Start();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Task.Run(jobs.PauseAndWait).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(jobs.ExportCompletion.IsCompleted);
+            using var lease = SessionStore.AcquireLease(directory);
+            Assert.Equal(JobState.Completed, SessionStore.Read(directory).JobState);
+        }
+        finally { release.Set(); }
+        await jobs.ExportCompletion;
     }
 
     internal string Session(int seconds = 1)
